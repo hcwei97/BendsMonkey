@@ -320,7 +320,8 @@
     const skyFogPreset = [ { cover: 0.60, haze: 0.0 }, { cover: 0.48, haze: 0.45 }, { cover: 0.34, haze: 0.85 } ];
 
 
-    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 3400);
+    // 可視距離拉到 14 km：從山腰能看到西側 3～10 km 外的嘉南平原（天空穹頂不寫深度，不受影響）
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.4, 14000);
 
     // 環境半球光與太陽光
     const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x365314, 0.85);
@@ -773,6 +774,17 @@
       }
     });
 
+    // 去掉頭尾「折返」的 GPS 抖動點（停車時定位飄移，例如終點最後一點往回跳約 10 m）：
+    // 若最後一段與前一段方向相反（夾角 > 90°）就捨棄該點，起點同理。原始 GPX 資料不動。
+    const segDot = (a, b, c) => (b.lat - a.lat) * (c.lat - b.lat) + (b.lon - a.lon) * (c.lon - b.lon);
+    while (cleanedGpx.length > 3) {
+      const n = cleanedGpx.length;
+      if (segDot(cleanedGpx[n - 3], cleanedGpx[n - 2], cleanedGpx[n - 1]) < 0) cleanedGpx.pop(); else break;
+    }
+    while (cleanedGpx.length > 3) {
+      if (segDot(cleanedGpx[0], cleanedGpx[1], cleanedGpx[2]) < 0) cleanedGpx.shift(); else break;
+    }
+
     for (let pass = 0; pass < 2; pass++) {
       const prevEles = cleanedGpx.map(p => p.ele);
       for (let i = 1; i < cleanedGpx.length - 1; i++) {
@@ -945,7 +957,7 @@
       { bend: 19, lat: 23.563990, lon: 120.589967, note: '' },
       { bend: 20, lat: 23.564012, lon: 120.590684, note: '' },
       { bend: 21, lat: 23.563761, lon: 120.590176, note: '' },
-      { bend: 22, lat: 23.564492, lon: 120.592242, note: '阿里山國家風景區牌坊' },
+      { bend: 22, lat: 23.564492, lon: 120.592242, note: '阿里山國家風景區' },
       { bend: 23, lat: 23.562707, lon: 120.589923, note: '' },
       { bend: 24, lat: 23.563610, lon: 120.592408, note: '阿嬤咖啡彎道' },
       { bend: 25, lat: 23.562481, lon: 120.591639, note: '' },
@@ -1049,6 +1061,20 @@
     // =========================================================================
     const ROAD_HALF_WIDTH = 5.4;
 
+    // 第 22 彎出彎後右手邊的「阿里山國家風景區」木牌觀景小廣場（依實景：不是跨路牌坊，是立在地上的木牌）
+    // 這裡先算位置，讓護欄、樹木、導標避開，地形也在這裡整平
+    const bend22Plaza = (() => {
+      const bm = bendMarkers.find(b => b.bendNum === 22);
+      if (!bm) return null;
+      const EXIT_SAMPLES = 14;                                  // 出彎後約 45 m
+      const ei = Math.min(NUM_SAMPLES - 20, bm.sampleIndex + EXIT_SAMPLES);
+      const s = roadSamples[ei];
+      const side = 1;                                           // roadSamples.right 即行車方向右手邊
+      const center = s.pos.clone().addScaledVector(s.right, side * (ROAD_HALF_WIDTH + 5.6));
+      return { exitIdx: ei, i0: ei - 9, i1: ei + 9, side, center, y: s.pos.y };
+    })();
+    const inBend22Plaza = (i, side) => !!bend22Plaza && side === bend22Plaza.side && i >= bend22Plaza.i0 && i <= bend22Plaza.i1;
+
     function createAsphaltTexture() {
       const S = 1024, rnd = mulberry32(162);
       const mk = () => { const c = document.createElement('canvas'); c.width = S; c.height = S; return c; };
@@ -1070,17 +1096,10 @@
         grad.addColorStop(0, 'rgba(20,22,26,0)'); grad.addColorStop(0.5, 'rgba(20,22,26,0.30)'); grad.addColorStop(1, 'rgba(20,22,26,0)');
         ctx.fillStyle = grad; ctx.fillRect((px - 0.09) * S, 0, 0.18 * S, S);
       });
-      // 補丁
-      for (let p = 0; p < 5; p++) {
-        const w = 120 + rnd() * 200, h = 90 + rnd() * 220, x = 80 + rnd() * (S - 160 - w), y = rnd() * (S - h), v = 28 + rnd() * 16;
-        ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`; ctx.fillRect(x, y, w, h);
-        ctx.strokeStyle = 'rgba(10,10,12,0.75)'; ctx.lineWidth = 3; ctx.strokeRect(x, y, w, h);
-        bctx.fillStyle = '#6e6e6e'; bctx.fillRect(x, y, w, h);
-      }
-      // 裂縫
-      for (let k = 0; k < 14; k++) {
+      // 少量細微裂縫（路況良好：不做補丁、裂縫淡且少）
+      for (let k = 0; k < 4; k++) {
         let x = 60 + rnd() * (S - 120), y = rnd() * S;
-        ctx.strokeStyle = 'rgba(12,12,14,0.8)'; bctx.strokeStyle = '#2a2a2a'; ctx.lineWidth = 1.6; bctx.lineWidth = 2.4;
+        ctx.strokeStyle = 'rgba(18,18,20,0.35)'; bctx.strokeStyle = '#5a5a5a'; ctx.lineWidth = 1.2; bctx.lineWidth = 1.6;
         ctx.beginPath(); bctx.beginPath(); ctx.moveTo(x, y); bctx.moveTo(x, y);
         for (let s = 0; s < 9; s++) { x += (rnd() - 0.5) * 40; y += 14 + rnd() * 30; ctx.lineTo(x, y); bctx.lineTo(x, y); }
         ctx.stroke(); bctx.stroke();
@@ -1185,38 +1204,97 @@
     buildRoadAndGuardrails();
 
     // =========================================================================
-    // 4b. W 型鋼板護欄：鍍鋅 W 型鋼板 + C 型鋼立柱（每 4 m）+ 間隔塊 + 端部外撇魚尾板 + 反光片
+    // 4b. 路側混凝土護欄（紐澤西型斷面，依縣道 162 甲實景）：
+    //     灰色混凝土、上緣一排黃色反光條；護欄與白線之間留一條窄路肩
     //     不設護欄：急彎內側、貼近另一段路處、上坡開挖側（邊坡高於路面，實際上是排水溝與邊坡）
     // =========================================================================
     let terrainMeshHeightAt = null; // 由 buildTerrainAndCreek() 設定：地形網格實際表面高度
+    // 每個取樣點、每一側是否有混凝土護欄（路旁導標等細節用來避開）
+    const parapetAt = { '-1': new Uint8Array(NUM_SAMPLES + 1), '1': new Uint8Array(NUM_SAMPLES + 1) };
     function buildGuardrails() {
-      const RAIL_OFF = ROAD_HALF_WIDTH + 0.25;  // 鋼板迎車面離路中心距離
-      const POST_SPACING = 4.0;
+      const FACE_OFF = ROAD_HALF_WIDTH + 0.35;  // 迎車面底部離路中心（中間 35 cm 是路肩）
       const MIN_RUN = 8;                        // 少於 8 個取樣點（約 25 m）的零碎段落不設
-      // W 型斷面（[往外偏移, 離路面高度]，由下而上）：兩道凸稜朝車道、中間凹槽，高 31 cm、深 8 cm
+      const TEX_LEN = 3.2;                      // 貼圖沿線長度（公尺）：4 片反光條
+      // 斷面（[往外偏移, 離路面高度]）：埋入段 → 迎車面趾部 → 55° 斜面 → 陡面 → 圓弧頂 → 背面
       const PROFILE = [
-        [0.075, 0.445], [0.035, 0.462], [0.000, 0.505], [0.012, 0.548], [0.060, 0.585],
-        [0.075, 0.600], [0.060, 0.615], [0.012, 0.652], [0.000, 0.695], [0.035, 0.738], [0.075, 0.755]
+        [0.000, -0.35], [0.000, 0.08], [0.150, 0.33], [0.200, 0.74], [0.215, 0.79], [0.245, 0.82],
+        [0.290, 0.83], [0.335, 0.82], [0.360, 0.79], [0.380, 0.74], [0.420, -0.35]
       ];
-      const beamMat = new THREE.MeshStandardMaterial({ color: 0xc3c9cf, metalness: 0.45, roughness: 0.38, side: THREE.DoubleSide });
-      const steelMat = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, metalness: 0.4, roughness: 0.5 });
+      // 斷面上的累積長度 → 貼圖 v 座標
+      const profLen = [0];
+      for (let p = 1; p < PROFILE.length; p++) {
+        profLen.push(profLen[p - 1] + Math.hypot(PROFILE[p][0] - PROFILE[p - 1][0], PROFILE[p][1] - PROFILE[p - 1][1]));
+      }
+      const PROF_TOTAL = profLen[profLen.length - 1];
+      // 迎車面某高度 h 對應的 v（只在陡面段 [0.33, 0.74] 內使用）
+      const vAtFaceH = h => {
+        const t = (h - 0.33) / (0.74 - 0.33);
+        return (profLen[2] + t * (profLen[3] - profLen[2])) / PROF_TOTAL;
+      };
 
-      // C 型鋼立柱斷面（開口朝外），沿 Y 擠出
-      const cShape = new THREE.Shape();
-      const cw = 0.10, cd = 0.075, ct = 0.012;
-      cShape.moveTo(-cw / 2, 0); cShape.lineTo(cw / 2, 0); cShape.lineTo(cw / 2, cd); cShape.lineTo(cw / 2 - ct, cd);
-      cShape.lineTo(cw / 2 - ct, ct); cShape.lineTo(-cw / 2 + ct, ct); cShape.lineTo(-cw / 2 + ct, cd); cShape.lineTo(-cw / 2, cd);
-      cShape.closePath();
-      const POST_H = 1.45; // 埋入 0.7 m，露出到鋼板頂下緣
-      const postGeo = new THREE.ExtrudeGeometry(cShape, { depth: POST_H, bevelEnabled: false });
-      postGeo.rotateX(-Math.PI / 2);          // 擠出方向改為 +Y
-      postGeo.rotateY(Math.PI);               // 腹板在 z=0 貼著間隔塊，翼板往外（+Z）
-      postGeo.translate(0, -0.7, 0);
-      const blockGeo = new THREE.BoxGeometry(0.15, 0.34, 0.075); // 間隔塊（x 為往外方向）
-      const reflGeo = new THREE.PlaneGeometry(0.09, 0.06);
-
-      const postMats = [], blockMats = [], reflMats = [];
-      const o3 = new THREE.Object3D();
+      // ---- 混凝土貼圖（含反光條）與反光條發光遮罩 ----
+      const TW = 1024, TH = 256, rr = mulberry32(4162);
+      const tc = document.createElement('canvas'); tc.width = TW; tc.height = TH;
+      const g = tc.getContext('2d');
+      const ec = document.createElement('canvas'); ec.width = TW; ec.height = TH;
+      const eg = ec.getContext('2d');
+      eg.fillStyle = '#000'; eg.fillRect(0, 0, TW, TH);
+      const yOf = v => (1 - v) * TH;   // CanvasTexture 預設 flipY：v=0 在畫布底部
+      // 底色與顆粒
+      g.fillStyle = '#76756e'; g.fillRect(0, 0, TW, TH);
+      for (let i = 0; i < 26000; i++) {
+        const v = 92 + rr() * 56;
+        g.fillStyle = `rgba(${v},${v},${v - 6},0.45)`;
+        g.fillRect(rr() * TW, rr() * TH, 1 + rr() * 3, 1 + rr() * 3);
+      }
+      // 雨水由頂部往下流的黑色水痕
+      const vTop = profLen[6] / PROF_TOTAL;
+      for (let i = 0; i < 70; i++) {
+        const x = rr() * TW, w = 2 + rr() * 10, len = 20 + rr() * 90;
+        const y0 = yOf(vTop) + (rr() - 0.5) * 10;
+        const gr = g.createLinearGradient(0, y0, 0, y0 + len);
+        gr.addColorStop(0, 'rgba(45,46,42,0.45)'); gr.addColorStop(1, 'rgba(45,46,42,0)');
+        g.fillStyle = gr; g.fillRect(x, y0, w, len);           // 迎車面那側往下流
+        const gr2 = g.createLinearGradient(0, y0, 0, y0 - len);
+        gr2.addColorStop(0, 'rgba(45,46,42,0.35)'); gr2.addColorStop(1, 'rgba(45,46,42,0)');
+        g.fillStyle = gr2; g.fillRect(x + 20, y0 - len, w, len); // 背面那側
+      }
+      // 底部泥土與青苔
+      const vBase = profLen[1] / PROF_TOTAL;
+      const gDirt = g.createLinearGradient(0, yOf(vBase + 0.12), 0, yOf(0));
+      gDirt.addColorStop(0, 'rgba(84,78,60,0)'); gDirt.addColorStop(0.45, 'rgba(84,78,60,0.55)'); gDirt.addColorStop(1, 'rgba(60,58,44,0.9)');
+      g.fillStyle = gDirt; g.fillRect(0, yOf(vBase + 0.12), TW, yOf(0) - yOf(vBase + 0.12));
+      for (let i = 0; i < 160; i++) {
+        g.fillStyle = `rgba(${70 + rr() * 30},${88 + rr() * 30},${48 + rr() * 16},${0.25 + rr() * 0.3})`;
+        g.beginPath(); g.ellipse(rr() * TW, yOf(vBase + rr() * 0.12), 4 + rr() * 14, 2 + rr() * 6, 0, 0, Math.PI * 2); g.fill();
+      }
+      // 黃色反光條：每 0.8 m 一片，長 0.62 m、在迎車面上緣 0.50～0.71 m 高度
+      const yStripTop = yOf(vAtFaceH(0.71)), yStripBot = yOf(vAtFaceH(0.50));
+      const PERIOD = TW / 4, STRIP = PERIOD * (0.62 / 0.8);
+      for (let k = 0; k < 4; k++) {
+        const x0 = k * PERIOD + (PERIOD - STRIP) / 2;
+        g.fillStyle = '#d4860f'; g.fillRect(x0, yStripTop, STRIP, yStripBot - yStripTop);
+        // 反光膜的細直紋與邊緣磨損
+        for (let x = x0; x < x0 + STRIP; x += 3) {
+          g.fillStyle = `rgba(${170 + rr() * 50},${100 + rr() * 30},8,${0.25 + rr() * 0.25})`;
+          g.fillRect(x, yStripTop, 1.5, yStripBot - yStripTop);
+        }
+        for (let i = 0; i < 40; i++) {
+          g.fillStyle = 'rgba(120,118,108,0.6)';
+          g.fillRect(x0 + rr() * STRIP, rr() < 0.5 ? yStripTop : yStripBot - 3, 2 + rr() * 6, 3);
+        }
+        eg.fillStyle = '#fff'; eg.fillRect(x0, yStripTop, STRIP, yStripBot - yStripTop);
+      }
+      const concreteTex = new THREE.CanvasTexture(tc);
+      concreteTex.wrapS = THREE.RepeatWrapping; concreteTex.anisotropy = 8;
+      const stripGlowTex = new THREE.CanvasTexture(ec);
+      stripGlowTex.wrapS = THREE.RepeatWrapping;
+      const parapetMat = new THREE.MeshStandardMaterial({
+        map: concreteTex, roughness: 0.93, metalness: 0.0,
+        emissive: new THREE.Color(0.22, 0.12, 0.01), emissiveMap: stripGlowTex,   // 反光條在車燈／泛光下略亮
+        side: THREE.DoubleSide
+      });
+      const shoulderMat = new THREE.MeshStandardMaterial({ color: 0x67635a, roughness: 0.97 });
 
       [-1, 1].forEach(side => {
         // 1) 逐點判斷是否設護欄
@@ -1227,8 +1305,10 @@
           const nextT = roadSamples[Math.min(NUM_SAMPLES, i + 4)].flatTangent;
           const crossY = prevT.x * nextT.z - prevT.z * nextT.x;
           if ((s.curvature > 0.38) && ((crossY > 0 && side === 1) || (crossY < 0 && side === -1))) continue;
+          if (inBend22Plaza(i, side)) continue;   // 第 22 彎阿里山木牌觀景廣場：路旁是開放的鋪面
+          if (side === s36OuterSide && i >= idx36Ref - 3 && i <= idx36Ref + 17) continue;   // 第 36 彎：彎頂外側用斜紋護欄、出彎左側是擋土牆（牆腳掛廣告帆布）
 
-          const rx = s.pos.x + s.right.x * side * RAIL_OFF, rz = s.pos.z + s.right.z * side * RAIL_OFF;
+          const rx = s.pos.x + s.right.x * side * FACE_OFF, rz = s.pos.z + s.right.z * side * FACE_OFF;
           let encroaches = false;
           for (let j = 0; j <= NUM_SAMPLES; j += 4) {
             if (Math.abs(i - j) < 35) continue;
@@ -1246,98 +1326,73 @@
           keep[i] = true;
         }
 
-        // 2) 切成連續段落，各段建一條 W 型鋼板
+        // 2) 切成連續段落，各段建一道混凝土護欄
         let i = 0;
         while (i <= NUM_SAMPLES) {
           if (!keep[i]) { i++; continue; }
           let j = i;
           while (j + 1 <= NUM_SAMPLES && keep[j + 1]) j++;
-          if (j - i + 1 >= MIN_RUN) buildRun(side, i, j);
+          if (j - i + 1 >= MIN_RUN) {
+            buildRun(side, i, j);
+            for (let k = i; k <= j; k++) parapetAt[side][k] = 1;
+          }
           i = j + 1;
         }
       });
 
       function buildRun(side, i0, i1) {
-        // 沿線累積距離（端部外撇與立柱間距用）
-        const dist = [0];
-        for (let i = i0 + 1; i <= i1; i++) {
-          const a = roadSamples[i - 1].pos, b = roadSamples[i].pos;
-          dist.push(dist[dist.length - 1] + Math.hypot(b.x - a.x, b.z - a.z));
-        }
-        const total = dist[dist.length - 1];
-        const FLARE_LEN = 2.6, FLARE_OUT = 0.45;
-        const flareAt = d => {
-          const e = Math.min(d, total - d);
-          if (e >= FLARE_LEN) return 0;
-          const t = 1 - e / FLARE_LEN;
-          return FLARE_OUT * t * t;
-        };
-
-        const pos = [], idx = [], NP = PROFILE.length;
+        const NP = PROFILE.length;
+        const pos = [], uv = [], idx = [];
+        const sPos = [], sIdx = [];   // 路肩
+        let dist = 0;
+        const P = (s, o, h) => [s.pos.x + s.right.x * side * o, s.pos.y + h, s.pos.z + s.right.z * side * o];
         for (let k = 0; k <= i1 - i0; k++) {
           const s = roadSamples[i0 + k];
-          const out = RAIL_OFF + flareAt(dist[k]);
+          if (k > 0) {
+            const a = roadSamples[i0 + k - 1].pos;
+            dist += Math.hypot(s.pos.x - a.x, s.pos.z - a.z);
+          }
           for (let p = 0; p < NP; p++) {
             const [o, h] = PROFILE[p];
-            pos.push(s.pos.x + s.right.x * side * (out + o), s.pos.y + h, s.pos.z + s.right.z * side * (out + o));
+            pos.push(...P(s, FACE_OFF + o, h));
+            uv.push(dist / TEX_LEN, profLen[p] / PROF_TOTAL);
           }
+          sPos.push(...P(s, ROAD_HALF_WIDTH - 0.02, 0.0), ...P(s, FACE_OFF + 0.01, -0.03));
           if (k > 0) {
             const a = (k - 1) * NP, b = k * NP;
             for (let p = 0; p < NP - 1; p++) idx.push(a + p, b + p, a + p + 1, a + p + 1, b + p, b + p + 1);
+            const sa = (k - 1) * 2, sb = k * 2;
+            sIdx.push(sa, sb, sa + 1, sa + 1, sb, sb + 1);
           }
         }
-        const g = new THREE.BufferGeometry();
-        g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-        g.setIndex(idx);
-        g.computeVertexNormals();
-        const beam = new THREE.Mesh(g, beamMat);
-        beam.castShadow = true;
-        beam.receiveShadow = true;
-        scene.add(beam);
+        // 兩端封口（斷面多邊形三角化）
+        const contour = PROFILE.map(([o, h]) => new THREE.Vector2(o, h));
+        const capTris = THREE.ShapeUtils.triangulateShape(contour, []);
+        [i0, i1].forEach(si => {
+          const s = roadSamples[si], base = pos.length / 3;
+          PROFILE.forEach(([o, h]) => { pos.push(...P(s, FACE_OFF + o, h)); uv.push(0.01, 0.5); });
+          capTris.forEach(t => idx.push(base + t[0], base + t[1], base + t[2]));
+        });
 
-        // 立柱、間隔塊、反光片：沿線每 POST_SPACING 公尺一組（端部外撇段只放立柱）
-        let k = 0, postNo = 0;
-        for (let d = 0.4; d <= total - 0.4; d += POST_SPACING) {
-          while (k < dist.length - 2 && dist[k + 1] < d) k++;
-          const t = (d - dist[k]) / Math.max(1e-6, dist[k + 1] - dist[k]);
-          const a = roadSamples[i0 + k], b = roadSamples[i0 + Math.min(k + 1, i1 - i0)];
-          const px = a.pos.x + (b.pos.x - a.pos.x) * t, py = a.pos.y + (b.pos.y - a.pos.y) * t, pz = a.pos.z + (b.pos.z - a.pos.z) * t;
-          const rx = a.right.x * side, rz = a.right.z * side;   // 往外單位向量
-          const yaw = Math.atan2(rx, rz);                       // 讓物件本地 +Z 指向路外
-          const out = RAIL_OFF + flareAt(d);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        geo.setIndex(idx);
+        geo.computeVertexNormals();
+        const wall = new THREE.Mesh(geo, parapetMat);
+        wall.castShadow = true;
+        wall.receiveShadow = true;
+        scene.add(wall);
 
-          // 立柱（C 型鋼，開口朝外）：在鋼板與間隔塊後方
-          o3.position.set(px + rx * (out + 0.075 + 0.15), py, pz + rz * (out + 0.075 + 0.15));
-          o3.rotation.set(0, yaw, 0); o3.scale.set(1, 1, 1); o3.updateMatrix();
-          postMats.push(o3.matrix.clone());
-
-          if (flareAt(d) < 0.02) {
-            // 間隔塊：鋼板背面到立柱之間
-            o3.position.set(px + rx * (out + 0.075 + 0.075), py + 0.6, pz + rz * (out + 0.075 + 0.075));
-            o3.rotation.set(0, yaw + Math.PI / 2, 0); o3.updateMatrix();
-            blockMats.push(o3.matrix.clone());
-            // 反光片：每兩根立柱一片，貼在凹槽上、面向車道
-            if (postNo % 2 === 0) {
-              o3.position.set(px + rx * (out + 0.068), py + 0.6, pz + rz * (out + 0.068));
-              o3.rotation.set(0, yaw + Math.PI, 0); o3.updateMatrix();
-              reflMats.push(o3.matrix.clone());
-            }
-          }
-          postNo++;
-        }
+        const sg = new THREE.BufferGeometry();
+        sg.setAttribute('position', new THREE.Float32BufferAttribute(sPos, 3));
+        sg.setIndex(sIdx);
+        sg.computeVertexNormals();
+        const shoulder = new THREE.Mesh(sg, shoulderMat);
+        shoulder.material.side = THREE.DoubleSide;
+        shoulder.receiveShadow = true;
+        scene.add(shoulder);
       }
-
-      const addInst = (geo, mat, mats, shadow) => {
-        const inst = new THREE.InstancedMesh(geo, mat, Math.max(1, mats.length));
-        mats.forEach((m, k) => inst.setMatrixAt(k, m));
-        inst.count = mats.length;
-        inst.castShadow = shadow;
-        inst.receiveShadow = true;
-        scene.add(inst);
-      };
-      addInst(postGeo, steelMat, postMats, true);
-      addInst(blockGeo, steelMat, blockMats, false);
-      addInst(reflGeo, new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.35, 0.25), side: THREE.DoubleSide }), reflMats, false);
     }
 
     // =========================================================================
@@ -1420,6 +1475,9 @@
     const s36PrevT = roadSamples[Math.max(0, idx36Ref - 6)].flatTangent;
     const s36NextT = roadSamples[Math.min(NUM_SAMPLES, idx36Ref + 6)].flatTangent;
     const s36OuterSide = (s36PrevT.x * s36NextT.z - s36PrevT.z * s36NextT.x) > 0 ? -1 : 1;
+    // 雲海大飯店平台的大致中心（擋土牆後方約 14 m）：自動種樹時避開這一區
+    const s36WallMid = roadSamples[Math.min(NUM_SAMPLES, idx36Ref + 9)];   // 擋土牆在出彎直道左側，以牆中段為準
+    const hotel36Zone = s36WallMid.pos.clone().addScaledVector(s36WallMid.right, s36OuterSide * (ROAD_HALF_WIDTH + 1.8 + 20));
 
     // 雲海大飯店主樓與長棟在真實地圖上的精準世界座標（緊貼第 36 彎彎心出彎後左前方岩壁上方）
     const yunhaiFrontPos = gpsToWorld(23.56317, 120.59614, BASE_ELEV);
@@ -1442,14 +1500,77 @@
         s36IslandExitPre.right.clone().multiplyScalar(s36InnerSide)
       )
       .normalize();
-    const b36IslandOrigin = s36IslandRefPre.pos.clone().addScaledVector(s36IslandRefPre.flatTangent, 1.35);
+    const island36Zone = s36ApexSample.pos.clone().addScaledVector(s36InnerBisectorPre, 18);   // 彎心草坡島中心（自動種樹避開，改種小樹與巨石）
+    island36Ready = true;   // 從這裡起地形取樣會套用第 36 彎彎心草坡島的整平
+    // 第 36 彎外側護欄望向第 30～32 彎之間高壓電塔的視線走廊：走廊內高過視線的樹與灌叢都不種（實景護欄外視野開闊）
+    const pylonView36 = (() => {
+      const bm30 = bendMarkers[29], bm32 = bendMarkers[31];
+      if (!bm30 || !bm32) return null;
+      const tgt = new THREE.Vector3().lerpVectors(roadSamples[bm30.sampleIndex].pos, roadSamples[bm32.sampleIndex].pos, 0.5);
+      const eye = s36ApexSample.pos.clone().addScaledVector(s36ApexSample.right, s36OuterSide * 4.5);
+      eye.y += 1.5;
+      const dir = new THREE.Vector3(tgt.x - eye.x, 0, tgt.z - eye.z);
+      const len = dir.length(); dir.normalize();
+      return { eye, dir, len, tgtY: eye.y - 14 };   // 希望從視線下方約 14 m 處開始看得到塔身
+    })();
+    const blocksPylonView36 = (x, z, topY) => {
+      if (!pylonView36) return false;
+      const { eye, dir, len, tgtY } = pylonView36;
+      const rx = x - eye.x, rz = z - eye.z;
+      const along = rx * dir.x + rz * dir.z;
+      if (along < 2 || along > len - 12) return false;
+      const lat = Math.abs(rx * dir.z - rz * dir.x);
+      if (lat > 4 + along * 0.14) return false;   // 只清出塔身附近一條窄走廊，兩側照片中有樹框住
+      const sight = eye.y + (tgtY - eye.y) * along / len;
+      return topY > sight - 1;
+    };
+    const b36IslandOrigin =s36IslandRefPre.pos.clone().addScaledVector(s36IslandRefPre.flatTangent, 1.35);
     const b36IslandTip = b36IslandOrigin.clone().addScaledVector(s36InnerBisectorPre, ROAD_HALF_WIDTH + 1.8);
     const b36IslandTail = b36IslandOrigin.clone().addScaledVector(s36InnerBisectorPre, ROAD_HALF_WIDTH + 9.2);
 
     // 道路路肩攤平半徑與往外漸變到原始地形的距離
     const ROAD_FLAT_RADIUS = ROAD_HALF_WIDTH + 0.9;
     const ROAD_BLEND_DIST = 16.0;
+    // 地形高度：道路攤平之外，第 22 彎阿里山觀景廣場周圍再整平到路面高度
+    // 第 36 彎彎心草坡島（DEM 地形用）：夾在入彎與出彎之間的島面拉到與路面幾乎同高，中央只微微隆起，
+    // 越往島尾（離彎頂 34～48 m）才接回原本的山坡，避免出現陡峭的深色土坡
+    var island36Ready;   // 不給初值：這行在設成 true 之後才執行，給初值會把它蓋回 false
+    function flattenIsland36(x, z, h) {
+      const dApex = Math.hypot(x - s36ApexSample.pos.x, z - s36ApexSample.pos.z);
+      if (dApex >= 48.0) return h;
+      // 入彎段與出彎段高差約 5～6 m：島面高度依離兩段路的距離內插，形成一面平順斜坡（只取最近一段會在島中間出現陡坎）
+      let localRoadDist = Infinity, localInnerDot = 0;
+      let dEntry = Infinity, yEntry = s36ApexSample.pos.y, dExit = Infinity, yExit = s36ApexSample.pos.y;
+      for (let k = Math.max(0, idx36Ref - 20); k <= Math.min(NUM_SAMPLES, idx36Ref + 22); k++) {
+        const rs = roadSamples[k], d = Math.hypot(x - rs.pos.x, z - rs.pos.z);
+        if (d < localRoadDist) {
+          localRoadDist = d;
+          localInnerDot = (x - rs.pos.x) * rs.right.x * s36InnerSide + (z - rs.pos.z) * rs.right.z * s36InnerSide;
+        }
+        if (k <= idx36Ref && d < dEntry) { dEntry = d; yEntry = rs.pos.y; }
+        if (k >= idx36Ref && d < dExit) { dExit = d; yExit = rs.pos.y; }
+      }
+      const wE = 1 / Math.max(0.25, dEntry * dEntry), wX = 1 / Math.max(0.25, dExit * dExit);   // 反距離平方：貼著哪段路就幾乎等於那段路高
+      const localRoadY = (yEntry * wE + yExit * wX) / (wE + wX);
+      if (localInnerDot <= -1.0 || localRoadDist >= 26.0) return h;
+      const innerMask = THREE.MathUtils.smoothstep(localInnerDot, -1.0, 2.2);
+      const distMask = 1.0 - THREE.MathUtils.smoothstep(localRoadDist, 14.0, 26.0);
+      const apexMask = 1.0 - THREE.MathUtils.smoothstep(dApex, 34.0, 48.0);
+      const crown = THREE.MathUtils.smoothstep(localRoadDist, ROAD_HALF_WIDTH + 0.5, 13.0) * 1.4;
+      const flushY = localRoadY - (localRoadDist < ROAD_HALF_WIDTH + 0.4 ? 0.3 : 0.08) + crown;
+      return THREE.MathUtils.lerp(h, flushY, innerMask * distMask * apexMask);
+    }
     function getTerrainHeightAt(x, z) {
+      const h = getTerrainHeightAtBase(x, z);
+      if (!bend22Plaza) return h;
+      const d = Math.hypot(x - bend22Plaza.center.x, z - bend22Plaza.center.z);
+      const FLAT_R = 9.5, BLEND_R = 22;
+      if (d >= BLEND_R) return h;
+      const plazaY = bend22Plaza.y - 0.12;
+      if (d <= FLAT_R) return plazaY;
+      return THREE.MathUtils.lerp(plazaY, h, THREE.MathUtils.smoothstep(d, FLAT_R, BLEND_R));
+    }
+    function getTerrainHeightAtBase(x, z) {
       if (DEM) {
         const demY = sampleDEM(x, z) - BASE_ELEV;
         const gx0 = Math.floor(x / GRID_CELL), gz0 = Math.floor(z / GRID_CELL);
@@ -1466,11 +1587,14 @@
           }
         }
         const d = Math.sqrt(best);
-        if (d >= ROAD_FLAT_RADIUS + ROAD_BLEND_DIST) return demY;
-        const shoulderY = roadY - 0.3;  // 略低於路面，避免穿模
-        if (d <= ROAD_FLAT_RADIUS) return shoulderY;
-        const t = THREE.MathUtils.smoothstep(d, ROAD_FLAT_RADIUS, ROAD_FLAT_RADIUS + ROAD_BLEND_DIST);
-        return THREE.MathUtils.lerp(shoulderY, demY, t);
+        let hDem;
+        if (d >= ROAD_FLAT_RADIUS + ROAD_BLEND_DIST) hDem = demY;
+        else {
+          const shoulderY = roadY - 0.3;  // 略低於路面，避免穿模
+          if (d <= ROAD_FLAT_RADIUS) hDem = shoulderY;
+          else hDem = THREE.MathUtils.lerp(shoulderY, demY, THREE.MathUtils.smoothstep(d, ROAD_FLAT_RADIUS, ROAD_FLAT_RADIUS + ROAD_BLEND_DIST));
+        }
+        return island36Ready ? flattenIsland36(x, z, hDem) : hDem;
       }
       const gx = Math.floor(x / GRID_CELL);
       const gz = Math.floor(z / GRID_CELL);
@@ -1580,12 +1704,12 @@
 
       // 第 36 彎彎心內側真實地表草坡塑形（使轉彎內側地形高度緊貼路面並隨上下坡自然銜接）
       const dBend36Apex = Math.hypot(x - s36ApexSample.pos.x, z - s36ApexSample.pos.z);
-      if (dBend36Apex < 26.0) {
+      if (dBend36Apex < 48.0) {
         // 找出距離該點最近的第 36 彎局部路段（涵蓋入彎、彎心至出彎），取得對應路面高度
         let localRoadY = s36ApexSample.pos.y;
         let localRoadDist = Infinity;
         let localInnerDot = 0;
-        for (let k = Math.max(0, idx36Ref - 14); k <= Math.min(NUM_SAMPLES, idx36Ref + 16); k++) {
+        for (let k = Math.max(0, idx36Ref - 20); k <= Math.min(NUM_SAMPLES, idx36Ref + 22); k++) {
           const rs = roadSamples[k];
           const d = Math.hypot(x - rs.pos.x, z - rs.pos.z);
           if (d < localRoadDist) {
@@ -1597,12 +1721,15 @@
         }
 
         // 只要位於轉彎內側（localInnerDot > 0），將地表拉齊至與路面幾乎同高（路緣 -0.05m，中央草坡微隆 +0.35m）
-        if (localInnerDot > -1.0 && localRoadDist < 16.5) {
+        // 實景彎心是夾在入彎與出彎兩段路之間、一路延伸 30 多 m 的低矮草坡島：中間只微微隆起（最多約 1.6 m），
+        // 越往島尾（離彎頂越遠）才慢慢接回原本的山坡，不能出現陡峭的土坡
+        if (localInnerDot > -1.0 && localRoadDist < 26.0) {
           const innerMask = THREE.MathUtils.smoothstep(localInnerDot, -1.0, 2.2);
-          const distMask = 1.0 - THREE.MathUtils.smoothstep(localRoadDist, 8.5, 16.5);
-          const crownBoost = THREE.MathUtils.smoothstep(localRoadDist, 5.5, 8.2) * 0.38;
+          const distMask = 1.0 - THREE.MathUtils.smoothstep(localRoadDist, 14.0, 26.0);
+          const apexMask = 1.0 - THREE.MathUtils.smoothstep(dBend36Apex, 34.0, 48.0);
+          const crownBoost = THREE.MathUtils.smoothstep(localRoadDist, 5.5, 13.0) * 1.6;
           const flushGroundY = localRoadY - 0.05 + crownBoost;
-          finalH = THREE.MathUtils.lerp(finalH, flushGroundY, innerMask * distMask);
+          finalH = THREE.MathUtils.lerp(finalH, flushGroundY, innerMask * distMask * apexMask);
 
           // 放寬第 36 彎內側路肩的路面下緣限制，避免低側入彎路段把內側草坡拉陷
           if (localRoadDist > 5.45) {
@@ -1645,10 +1772,11 @@
 
       const posAttr = geo.attributes.position;
       const colors = new Float32Array(posAttr.count * 3);
-      const colLowForest = new THREE.Color(0x2f5a27);
-      const colMidTea = new THREE.Color(0x4d7c0f);
-      const colHighRidge = new THREE.Color(0x3f6212);
-      const colRock = new THREE.Color(0x57534e);
+      // 遠景以深綠森林色為主（遠景樹之後改貼圖；在那之前地形本身要像一片山林）
+      const colLowForest = new THREE.Color(0x1f3d1a);
+      const colMidTea = new THREE.Color(0x284d1b);
+      const colHighRidge = new THREE.Color(0x22431a);
+      const colRock = new THREE.Color(0x4a4a40);
       const tmpColor = new THREE.Color();
 
       function applyTerrainVertexHeightsAndColors(targetGeo, yOffset = 0) {
@@ -1662,13 +1790,14 @@
 
           const realElev = vy + BASE_ELEV;
           if (realElev < 460) {
-            tmpColor.copy(colLowForest).lerp(colMidTea, (realElev - 300) / 160);
+            tmpColor.copy(colLowForest).lerp(colMidTea, THREE.MathUtils.clamp((realElev - 300) / 160, 0, 1));
           } else if (realElev < 760) {
             tmpColor.copy(colMidTea).lerp(colHighRidge, (realElev - 460) / 300);
           } else {
-            tmpColor.copy(colHighRidge).lerp(colRock, THREE.MathUtils.clamp((realElev - 760) / 220, 0, 0.55));
+            tmpColor.copy(colHighRidge).lerp(colRock, THREE.MathUtils.clamp((realElev - 760) / 220, 0, 0.3));
           }
-          const variation = 0.92 + 0.14 * Math.sin(vx * 0.045) * Math.cos(vz * 0.045);
+          // 兩種頻率的明暗變化，模擬遠看樹冠的斑駁
+          const variation = 0.9 + 0.12 * Math.sin(vx * 0.045) * Math.cos(vz * 0.045) + 0.08 * Math.sin(vx * 0.17 + vz * 0.13);
           vColors[i * 3] = tmpColor.r * variation;
           vColors[i * 3 + 1] = tmpColor.g * variation;
           vColors[i * 3 + 2] = tmpColor.b * variation;
@@ -1678,6 +1807,27 @@
       }
 
       applyTerrainVertexHeightsAndColors(geo, 0);
+
+      // ---- 遠景平原遮罩 ----
+      // 每個頂點到路線的水平距離（路線抽樣每 8 點取一點，粗估即可），
+      // 離路 150～350 m 之間淡入，著色器只在遠處低海拔地區畫田塊與聚落紋路，路邊維持原本山林色
+      {
+        const pA = geo.attributes.position;
+        const far = new Float32Array(pA.count);
+        const rx = [], rz = [];
+        for (let i = 0; i <= NUM_SAMPLES; i += 8) { rx.push(roadSamples[i].pos.x); rz.push(roadSamples[i].pos.z); }
+        for (let i = 0; i < pA.count; i++) {
+          const x = pA.getX(i), z = pA.getZ(i);
+          let d2 = Infinity;
+          for (let k = 0; k < rx.length; k++) {
+            const dx = rx[k] - x, dz = rz[k] - z, dd = dx * dx + dz * dz;
+            if (dd < d2) d2 = dd;
+          }
+          const d = Math.sqrt(d2);
+          far[i] = THREE.MathUtils.smoothstep(d, 150, 350);
+        }
+        geo.setAttribute('aFar', new THREE.BufferAttribute(far, 1));
+      }
 
       // ---- 道路裁切遮罩 ----
       // 地形網格約 20 m 一格，路寬只有 ~11 m：路旁頂點雖已攤平，但三角面拉到上坡頂點時
@@ -1742,16 +1892,73 @@
       });
       terrainMat.onBeforeCompile = (sh) => {
         Object.assign(sh.uniforms, roadCut);
+        sh.uniforms.uBaseElev = { value: BASE_ELEV };
+        sh.uniforms.uTerrMin = { value: new THREE.Vector2(minX, minZ) };
+        sh.uniforms.uTerrMax = { value: new THREE.Vector2(maxX, maxZ) };
         sh.vertexShader = sh.vertexShader
-          .replace('#include <common>', 'varying vec3 vRoadCutWP;\n#include <common>')
-          .replace('#include <project_vertex>', '#include <project_vertex>\nvRoadCutWP = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+          .replace('#include <common>', 'varying vec3 vRoadCutWP;\nattribute float aFar;\nvarying float vFar;\nvarying vec3 vWN;\n#include <common>')
+          .replace('#include <project_vertex>', '#include <project_vertex>\nvRoadCutWP = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFar = aFar;\nvWN = normalize(mat3(modelMatrix) * objectNormal);');
         sh.fragmentShader = sh.fragmentShader
           .replace('#include <common>', `#include <common>
             varying vec3 vRoadCutWP;
             uniform sampler2D uRoadCut;
             uniform vec2 uRoadCutMin, uRoadCutSize;
             uniform float uRoadCutRes, uRoadCutHalfW;
-            vec2 roadCutFetch(vec2 cr) {
+            uniform float uBaseElev;
+            uniform vec2 uTerrMin, uTerrMax;
+            varying float vFar;
+            varying vec3 vWN;
+            float plainHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+            float plainNoise(vec2 p) {
+              vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+              return mix(mix(plainHash(i), plainHash(i + vec2(1.0, 0.0)), f.x),
+                         mix(plainHash(i + vec2(0.0, 1.0)), plainHash(i + vec2(1.0, 1.0)), f.x), f.y);
+            }
+            // 山林樹冠：偏暗、偏灰的橄欖綠，帶一顆顆樹冠斑駁、零星淺色竹林／檳榔林塊與大範圍明暗起伏
+            vec3 canopyColor(vec2 w, vec3 n) {
+              float crown = smoothstep(0.25, 0.85, plainNoise(w / 6.0));            // 單棵樹冠（約 6 m）
+              float clump = plainNoise(w / 22.0 + 3.1);                             // 樹叢
+              float patchN = plainNoise(w / 85.0 + 7.7);                            // 竹林、檳榔林等淺色區塊
+              float region = plainNoise(w / 420.0 + 1.3);                           // 大範圍林相差異
+              vec3 dark  = vec3(0.085, 0.110, 0.060);
+              vec3 mid   = vec3(0.165, 0.200, 0.105);
+              vec3 light = vec3(0.255, 0.275, 0.150);
+              vec3 c = mix(dark, mid, crown * 0.65 + clump * 0.35);
+              c = mix(c, light, smoothstep(0.66, 0.86, patchN) * 0.55);
+              c *= 0.82 + 0.32 * region;
+              // 背陽的陡坡與谷線略暗、稜線略亮
+              c *= mix(0.82, 1.04, smoothstep(0.45, 0.95, n.y));
+              return c;
+            }
+            // 遠望嘉南平原：深淺不一的田塊、田埂樹列、灰白色聚落與街道，整體偏灰的空氣感
+            vec3 plainsColor(vec2 w, float flatness) {
+              float ang = 0.35 + (plainNoise(w / 900.0) - 0.5) * 0.9;      // 各區田塊方向略有不同
+              float ca = cos(ang), sa = sin(ang);
+              vec2 q = vec2(ca * w.x - sa * w.y, sa * w.x + ca * w.y);
+              vec2 cs = vec2(70.0, 45.0);
+              vec2 cid = floor(q / cs), cf = fract(q / cs);
+              float r = plainHash(cid);
+              vec3 field = r < 0.35 ? vec3(0.12, 0.22, 0.09)
+                         : r < 0.65 ? vec3(0.19, 0.30, 0.12)
+                         : r < 0.85 ? vec3(0.28, 0.34, 0.16)
+                         :            vec3(0.31, 0.29, 0.21);
+              float edge = min(min(cf.x, 1.0 - cf.x) * cs.x, min(cf.y, 1.0 - cf.y) * cs.y);
+              field = mix(vec3(0.09, 0.16, 0.07), field, smoothstep(1.5, 4.0, edge));
+              // 聚落：低頻雜訊門檻形成一團團城鎮，只出現在平坦處
+              float tn = plainNoise(w / 650.0) * 0.65 + plainNoise(w / 210.0 + 7.3) * 0.35;
+              float town = smoothstep(0.64, 0.71, tn) * flatness;
+              vec2 bs = vec2(16.0, 12.0);
+              vec2 bid = floor(q / bs), bf = fract(q / bs);
+              float br = plainHash(bid + 17.0);
+              vec3 bld = mix(vec3(0.50, 0.50, 0.48), vec3(0.68, 0.67, 0.64), br);
+              if (br < 0.15) bld = vec3(0.40, 0.38, 0.34);
+              float street = clamp(step(bf.x, 0.12) + step(bf.y, 0.14), 0.0, 1.0);
+              bld = mix(bld, vec3(0.36, 0.36, 0.35), street * 0.7);
+              // 聚落邊緣零星散村
+              float hamlet = step(0.96, plainHash(floor(q / 24.0) + 3.1)) * flatness * (1.0 - town);
+              vec3 c = mix(field, bld, max(town, hamlet * 0.6));
+              return mix(c, vec3(0.50, 0.55, 0.57), 0.2);
+            }            vec2 roadCutFetch(vec2 cr) {
               vec4 t = floor(texture2D(uRoadCut, (cr + 0.5) / uRoadCutSize) * 255.0 + 0.5);
               return vec2(t.r / 25.0, (t.g * 256.0 + t.b) / 50.0 - 100.0);
             }`)
@@ -1765,7 +1972,32 @@
                 vec2 rc = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
                 if (rc.x < uRoadCutHalfW && vRoadCutWP.y > rc.y - 0.12) discard;
               }
-            }`);
+            }`)
+          .replace('#include <color_fragment>', `#include <color_fragment>
+            {
+              // 低海拔（約 300 m 以下）且離路夠遠的地方換成平原田塊紋路；陡坡保留較多原本林相
+              float elev = vRoadCutWP.y + uBaseElev;
+              float flatness = smoothstep(0.80, 0.95, vWN.y);
+              float lowMask = (1.0 - smoothstep(220.0, 300.0, elev)) * vFar * mix(0.35, 1.0, flatness);
+              // 山林基底：以樹冠紋路取代原本平滑的海拔漸層色，保留少量頂點色（高處岩色）
+              diffuseColor.rgb = mix(canopyColor(vRoadCutWP.xz, vWN), diffuseColor.rgb, 0.18);
+              if (lowMask > 0.001) diffuseColor.rgb = mix(diffuseColor.rgb, plainsColor(vRoadCutWP.xz, flatness), lowMask);
+            }`)
+          .replace('#include <fog_fragment>', `
+            #ifdef USE_FOG
+              #ifdef FOG_EXP2
+                float fogFactor = 1.0 - exp(- fogDensity * fogDensity * fogDepth * fogDepth);
+                // 清朗天氣時遠方地形最多蓋到 62% 霧色（像照片隔著霾仍看得到平原）；
+                // 霧越濃上限越接近 1；地形邊界 2 km 內漸回全霧，避免看到地圖邊緣
+                vec2 eb = min(vRoadCutWP.xz - uTerrMin, uTerrMax - vRoadCutWP.xz);
+                float hazeCap = mix(0.62, 1.0, clamp((fogDensity - 0.00055) / 0.0009, 0.0, 1.0));
+                hazeCap = mix(1.0, hazeCap, smoothstep(300.0, 2000.0, min(eb.x, eb.y)));
+                fogFactor = min(fogFactor, hazeCap);
+              #else
+                float fogFactor = smoothstep(fogNear, fogFar, fogDepth);
+              #endif
+              gl_FragColor.rgb = mix(gl_FragColor.rgb, fogColor, fogFactor);
+            #endif`);
       };
       const terrainMesh = new THREE.Mesh(geo, terrainMat);
       terrainMesh.receiveShadow = true;
@@ -1805,7 +2037,9 @@
             const s = roadSamples[i];
             const ex = s.pos.x + s.right.x * side * EDGE, ez = s.pos.z + s.right.z * side * EDGE;
             const bottom = s.pos.y - 0.3;
-            const top = Math.max(bottom, meshHeightAt(ex, ez) + 0.05);
+            // 第 36 彎彎心草坡島與路面同高（由細網格補塊負責），那段內側不立切面牆
+            const onIsland36 = side === -s36OuterSide && i >= idx36Ref - 16 && i <= idx36Ref + 18;
+            const top = onIsland36 ? bottom : Math.max(bottom, meshHeightAt(ex, ez) + 0.05);
             pos.push(ex, bottom, ez, ex, top, ez);
             if (i < NUM_SAMPLES) {
               const v = base + i * 2;
@@ -1825,8 +2059,8 @@
       })();
 
       // 第 36 彎轉彎內側高密度細分地形補塊（0.7m 解析度，消除大網格間距造成的路面邊緣落差）
-      const patchCenter = s36ApexSample.pos.clone().addScaledVector(s36InnerBisectorPre, 7.5);
-      const patchGeo = new THREE.PlaneGeometry(34, 34, 48, 48);
+      const patchCenter = s36ApexSample.pos.clone().addScaledVector(s36InnerBisectorPre, 16);
+      const patchGeo = new THREE.PlaneGeometry(56, 56, 80, 80);
       patchGeo.rotateX(-Math.PI / 2);
       patchGeo.translate(patchCenter.x, 0, patchCenter.z);
       applyTerrainVertexHeightsAndColors(patchGeo, -0.02);
@@ -1862,28 +2096,134 @@
 
       // 程序化梅山植被：十字交叉面片（透空貼圖）× 四種樹種 × 風吹搖擺，固定種子
       const vrnd = mulberry32(36);
+      // 檳榔樹（獨立高解析貼圖，三種造型）：灰白細長樹幹＋環節、光滑綠色葉鞘、
+      // 羽狀複葉向上與兩側拱起後下垂、小葉一條條垂掛；偶有枯黃垂葉與花序
+      function makeArecaTex(variant) {
+        const W = 256, H = 1024, c = document.createElement('canvas'); c.width = W; c.height = H;
+        const g = c.getContext('2d'), r = mulberry32(4401 + variant * 7919);
+        g.lineCap = 'round'; g.lineJoin = 'round';
+        const topX = W / 2 + (r() - 0.5) * 16, baseX = W / 2;
+        const crownY = 118 + r() * 14;              // 羽葉著生點
+        const shaftBot = crownY + 70 + r() * 14;    // 葉鞘下緣
+        const bend = (r() - 0.5) * 26;              // 樹幹整體微彎
+        const trunkX = y => {                        // y：樹幹上某高度的 x（二次曲線從底部接到葉鞘）
+          const t = (H - y) / (H - shaftBot);
+          return baseX + (topX - baseX) * t + bend * Math.sin(t * Math.PI);
+        };
+
+        // 1) 樹幹：灰白、左亮右暗、往下略粗，環節每 11～15 px
+        for (let y = H; y > shaftBot; y -= 2) {
+          const t = (H - y) / (H - shaftBot);
+          const hw = 5.6 - t * 1.6, x = trunkX(y);
+          const grd = g.createLinearGradient(x - hw, 0, x + hw, 0);
+          grd.addColorStop(0, '#a4a6a0'); grd.addColorStop(0.45, '#8e908a'); grd.addColorStop(1, '#62645f');   // 吃滿光後約為照片的淺灰白
+          g.fillStyle = grd; g.fillRect(x - hw, y - 2, hw * 2, 3);
+        }
+        g.strokeStyle = 'rgba(60,60,55,0.6)'; g.lineWidth = 1.4;
+        for (let y = shaftBot + 10; y < H; y += 11 + r() * 4) {
+          const t = (H - y) / (H - shaftBot), hw = 5.6 - t * 1.6, x = trunkX(y);
+          g.beginPath(); g.moveTo(x - hw, y); g.lineTo(x + hw, y + 1); g.stroke();
+        }
+        // 底部有點苔綠與泥土
+        const moss = g.createLinearGradient(0, H - 90, 0, H);
+        moss.addColorStop(0, 'rgba(70,80,50,0)'); moss.addColorStop(1, 'rgba(70,80,50,0.55)');
+        g.fillStyle = moss; g.fillRect(baseX - 14, H - 90, 28, 90);
+
+        // 2) 葉鞘（冠莖）：光滑綠色、略粗於樹幹
+        const sg = g.createLinearGradient(topX - 9, 0, topX + 9, 0);
+        sg.addColorStop(0, '#86a74e'); sg.addColorStop(0.5, '#6d8f3a'); sg.addColorStop(1, '#4b6a26');
+        g.fillStyle = sg;
+        g.beginPath();
+        g.moveTo(topX - 4.5, crownY); g.quadraticCurveTo(topX - 8, (crownY + shaftBot) / 2, topX - 5, shaftBot);
+        g.lineTo(topX + 5, shaftBot); g.quadraticCurveTo(topX + 8, (crownY + shaftBot) / 2, topX + 4.5, crownY);
+        g.closePath(); g.fill();
+
+        // 3) 花序／果串（葉鞘下方，部分樹才有）
+        if (r() < 0.7) {
+          for (let k = 0; k < 14; k++) {
+            g.fillStyle = `hsl(${70 + r() * 30},${40 + r() * 20}%,${30 + r() * 14}%)`;
+            g.beginPath(); g.arc(topX + 9 + r() * 12, shaftBot + 4 + r() * 18, 2.4 + r() * 1.6, 0, 6.283); g.fill();
+          }
+        }
+
+        // 4) 枯黃垂葉（貼著葉鞘下垂）
+        const drawFrond = (ang, len, droop, col, leafLen, upward) => {
+          const sx = topX, sy = crownY + 4;
+          const ex = sx + Math.cos(ang) * len, ey = sy + Math.sin(ang) * len + droop;
+          // 葉軸先往外上方拱起再下垂
+          const cx = sx + Math.cos(ang) * len * 0.5, cy = sy + Math.sin(ang) * len * 0.62 - (upward ? 10 : 18);
+          const pt = t => {
+            const it = 1 - t;
+            return [it * it * sx + 2 * it * t * cx + t * t * ex, it * it * sy + 2 * it * t * cy + t * t * ey];
+          };
+          g.strokeStyle = col; g.lineWidth = 2.6;
+          g.beginPath(); g.moveTo(sx, sy); g.quadraticCurveTo(cx, cy, ex, ey); g.stroke();
+          // 小葉：沿葉軸兩側，受重力往下垂（越靠尖端越短）
+          const n = 26;
+          for (let k = 3; k <= n; k++) {
+            const t = k / (n + 1);
+            const [px, py] = pt(t);
+            const [qx, qy] = pt(Math.min(1, t + 0.02));
+            const tx = qx - px, ty = qy - py, tl = Math.hypot(tx, ty) || 1;
+            const ux = tx / tl, uy = ty / tl;
+            const L = leafLen * (1 - t * 0.55) * (0.85 + r() * 0.3);
+            for (const s of [-1, 1]) {
+              // 小葉方向：垂直葉軸的方向與正下方混合，呈下垂羽狀
+              let dx = -uy * s, dy = ux * s;
+              dx = dx * 0.45; dy = dy * 0.45 + 0.9;
+              const dl = Math.hypot(dx, dy); dx /= dl; dy /= dl;
+              const mx = px + dx * L * 0.5 + ux * 3, my = py + dy * L * 0.5;
+              g.strokeStyle = col; g.lineWidth = 1.9;
+              g.beginPath(); g.moveTo(px, py); g.quadraticCurveTo(mx, my - 2, px + dx * L + ux * 4, py + dy * L); g.stroke();
+            }
+          }
+        };
+        if (r() < 0.6) {
+          g.save(); g.globalAlpha = 1;
+          const dc = `hsl(${38 + r() * 10},${35 + r() * 15}%,${36 + r() * 10}%)`;
+          drawFrond(Math.PI / 2 + (r() < 0.5 ? -0.25 : 0.25), 70 + r() * 20, 30, dc, 14, false);
+          g.restore();
+        }
+
+        // 5) 羽狀複葉樹冠：先畫後層（暗），再畫前層（亮）；角度由左下經上方到右下
+        const N = 14 + Math.floor(r() * 4);
+        const fronds = [];
+        for (let f = 0; f < N; f++) {
+          const a = -Math.PI - 0.35 + (f + r() * 0.6) * (Math.PI + 0.7) / N;    // 約 -200°～+20°
+          const upward = Math.sin(a) < -0.75;                                   // 接近垂直往上的嫩葉
+          const len = (upward ? 66 : 76) + r() * 26;      // 最遠約 110 px，不超出畫布
+          const droop = upward ? 4 + r() * 10 : 26 + r() * 30;
+          fronds.push({ a, len, droop, upward, back: r() < 0.45 });
+        }
+        // 往觀看者伸出的短葉（透視縮短）讓樹冠有厚度
+        for (let f = 0; f < 3; f++) fronds.push({ a: -Math.PI / 2 + (r() - 0.5) * 2.4, len: 40 + r() * 20, droop: 20 + r() * 16, upward: false, back: false });
+        fronds.sort((p, q) => (q.back ? 1 : 0) - (p.back ? 1 : 0));
+        fronds.forEach(fr => {
+          const light = fr.back ? 14 + r() * 6 : 20 + r() * 11;
+          const col = `hsl(${84 + r() * 16},${38 + r() * 16}%,${light}%)`;
+          drawFrond(fr.a, fr.len, fr.droop, col, fr.upward ? 18 : 28, fr.upward);
+        });
+
+        const tex = new THREE.CanvasTexture(c); tex.anisotropy = 4; return tex;
+      }
       function makeFoliageTex(kind) {
         const W = 128, H = 256, c = document.createElement('canvas'); c.width = W; c.height = H;
         const g = c.getContext('2d'), r = mulberry32(kind.length * 977 + 5);
         const blob = (x, y, rad, hsl) => { g.fillStyle = hsl; g.beginPath(); g.ellipse(x, y, rad, rad * 0.82, r() * 3, 0, 6.283); g.fill(); };
         if (kind === 'broad') {
-          g.fillStyle = '#4a3320'; g.fillRect(W / 2 - 4, H * 0.5, 8, H * 0.5);
-          for (let i = 0; i < 90; i++) blob(W / 2 + (r() - 0.5) * 82, H * 0.3 + (r() - 0.5) * 120, 10 + r() * 16, `hsl(${96 + r() * 28},${46 + r() * 18}%,${16 + r() * 22}%)`);
+          // 一般闊葉林：深綠樹冠，下層較暗、上層受光
+          g.fillStyle = '#3e2b1b'; g.fillRect(W / 2 - 4, H * 0.5, 8, H * 0.5);
+          for (let i = 0; i < 110; i++) {
+            const y = H * 0.3 + (r() - 0.5) * 120;
+            const lit = 1 - (y / (H * 0.6));   // 越上面越亮
+            blob(W / 2 + (r() - 0.5) * 84, y, 9 + r() * 15, `hsl(${100 + r() * 24},${38 + r() * 16}%,${11 + r() * 10 + lit * 9}%)`);
+          }
         } else if (kind === 'bamboo') {
           for (let s = 0; s < 6; s++) {
             const x0 = 28 + s * 14 + r() * 6, lean = (r() - 0.5) * 26;
             g.strokeStyle = `hsl(${78 + r() * 20},45%,${34 + r() * 12}%)`; g.lineWidth = 3;
             g.beginPath(); g.moveTo(x0, H); g.quadraticCurveTo(x0 + lean * 0.4, H * 0.5, x0 + lean, 22); g.stroke();
             for (let l = 0; l < 26; l++) blob(x0 + lean * (0.45 + r() * 0.55) + (r() - 0.5) * 22, 20 + r() * 110, 4 + r() * 6, `hsl(${88 + r() * 24},${50 + r() * 15}%,${24 + r() * 20}%)`);
-          }
-        } else if (kind === 'areca') {
-          g.strokeStyle = '#8a8f6a'; g.lineWidth = 6; g.beginPath(); g.moveTo(W / 2, H); g.lineTo(W / 2 + 3, 62); g.stroke();
-          g.strokeStyle = '#5c6044'; g.lineWidth = 1.5;
-          for (let y = 80; y < H; y += 12) { g.beginPath(); g.moveTo(W / 2 - 3, y); g.lineTo(W / 2 + 5, y); g.stroke(); }
-          for (let f = 0; f < 9; f++) {
-            const a = -2.9 + f * 0.36, len = 46 + r() * 14;
-            g.strokeStyle = `hsl(${100 + r() * 16},50%,${26 + r() * 10}%)`; g.lineWidth = 4;
-            g.beginPath(); g.moveTo(W / 2 + 3, 62); g.quadraticCurveTo(W / 2 + Math.cos(a) * len * 0.6, 62 + Math.sin(a) * len * 0.6 - 14, W / 2 + Math.cos(a) * len, 62 + Math.sin(a) * len + 18); g.stroke();
           }
         } else { // cedar 杉木
           g.fillStyle = '#3d2a1a'; g.fillRect(W / 2 - 3, H * 0.8, 6, H * 0.2);
@@ -1901,7 +2241,11 @@
       crossGeo.setAttribute('normal', new THREE.Float32BufferAttribute(new Array(8).fill([0, 1, 0]).flat(), 3));
       crossGeo.setIndex([0,1,2, 0,2,3, 4,5,6, 4,6,7]);
       function makeFoliageMat(kind) {
-        const m = new THREE.MeshLambertMaterial({ map: makeFoliageTex(kind), alphaTest: 0.45, side: THREE.DoubleSide });
+        const isAreca = kind.startsWith('areca');
+        const m = new THREE.MeshLambertMaterial({ map: isAreca ? makeArecaTex(+kind.slice(5) || 0) : makeFoliageTex(kind), alphaTest: 0.45, side: THREE.DoubleSide });
+        // 面片法線朝上、整片吃正面陽光會顯得很亮：整體壓暗並偏向橄欖色，配合山林色調
+        // （檳榔樹貼圖本身已偏暗，且樹幹要保持灰白，只輕微壓暗）
+        if (isAreca) m.color.setRGB(0.6, 0.62, 0.56); else m.color.setRGB(0.5, 0.54, 0.42);
         m.onBeforeCompile = (sh) => {
           sh.uniforms.uWind = windU;
           sh.vertexShader = sh.vertexShader
@@ -1910,60 +2254,99 @@
               float ph = instanceMatrix[3].x * 0.05 + instanceMatrix[3].z * 0.07;
               transformed.x += sin(uWind * 1.5 + ph) * 0.06 * position.y * position.y;
               transformed.z += cos(uWind * 1.2 + ph) * 0.04 * position.y * position.y;`);
+          // 十字面片從背面看時，Lambert 會用朝下的法線算光而整片發黑：正反面一律用正面光照
+          sh.fragmentShader = sh.fragmentShader.replace('? vLightFront : vLightBack', '? vLightFront : vLightFront').replace('? vIndirectFront : vIndirectBack', '? vIndirectFront : vIndirectFront');
         };
         return m;
       }
       const SPECIES = {
         broad:  { w: [7, 11],  h: [7, 12] },
         bamboo: { w: [3.5, 5.5], h: [10, 16] },
-        areca:  { w: [4, 5.5], h: [9, 13] },
+        areca0: { w: [5.0, 6.4], h: [11, 17] },   // 檳榔樹三種造型（寬度含整個羽葉樹冠）
+        areca1: { w: [5.0, 6.4], h: [11, 17] },
+        areca2: { w: [5.0, 6.4], h: [11, 17] },
         cedar:  { w: [5, 7],   h: [11, 17] }
       };
       const speciesMats = {}, speciesMats_list = {};
       Object.keys(SPECIES).forEach(k => { speciesMats[k] = makeFoliageMat(k); speciesMats_list[k] = []; });
       const dummy = new THREE.Object3D();
-      const TREE_TARGET = 7000;
+      // 只在道路兩側一條帶狀範圍內隨機種樹（遠景之後改用貼圖）
+      // 樹種依路線進度：前半段以檳榔樹為主，後半段以一般闊葉林為主，中段約 40%～60% 漸變，少量竹叢點綴
+      // 樹集中在路邊（像照片中路旁樹叢幾乎貼著路緣、把後方遮住），往外快速變稀，遠景交給地形樹冠貼圖
+      const TREE_TARGET = 6000;
+      const TREE_BAND = 20;          // 從樹冠不碰路面的最近距離起，往外再延伸的帶寬（m）
+      const pickKind = progress => {
+        const tMix = THREE.MathUtils.smoothstep(progress, 0.40, 0.60);   // 0 前半段 → 1 後半段
+        const pAreca = THREE.MathUtils.lerp(0.82, 0.06, tMix);
+        const pBamboo = 0.07;
+        const r = vrnd();
+        return r < pAreca ? 'areca' : r < pAreca + pBamboo ? 'bamboo' : 'broad';
+      };
       let placed = 0, attempts = 0;
 
-      while (placed < TREE_TARGET && attempts < TREE_TARGET * 8) {
-        attempts++;
-        const refSample = roadSamples[Math.floor(vrnd() * NUM_SAMPLES)];
-        const sideSign = vrnd() < 0.5 ? -1 : 1;
-        const offset = 9.6 + Math.pow(vrnd(), 1.7) * 150.0; // 越靠近路邊越密
-        const tx = refSample.pos.x + refSample.right.x * sideSign * offset + (vrnd() - 0.5) * 18;
-        const tz = refSample.pos.z + refSample.right.z * sideSign * offset + (vrnd() - 0.5) * 18;
-
-        if (DEM && !demContains(tx, tz, 2)) continue;
-        const ty = getTerrainHeightAt(tx, tz);
-        const ele = ty + BASE_ELEV, r = vrnd();
-        let kind;
-        if (ele < 550)      kind = r < 0.25 ? 'areca' : r < 0.55 ? 'bamboo' : 'broad';
-        else if (ele < 850) kind = r < 0.30 ? 'bamboo' : r < 0.65 ? 'broad' : 'cedar';
-        else                kind = r < 0.20 ? 'bamboo' : r < 0.40 ? 'broad' : 'cedar';
-        const sp = SPECIES[kind];
-        const w = sp.w[0] + vrnd() * (sp.w[1] - sp.w[0]), h = sp.h[0] + vrnd() * (sp.h[1] - sp.h[0]);
-
-        // 不讓樹冠伸進路面：樹幹到路中心線至少要「半路寬 + 路肩 + 樹冠半徑」
-        // （逐點檢查所有道路取樣點，不再隔點跳查，避免髮夾彎處漏判）
-        const clearance = ROAD_HALF_WIDTH + 1.0 + w * 0.5;
+      // 不讓樹冠伸進路面：樹幹到路中心線至少要「半路寬 + 路肩 + 樹冠半徑」
+      // （逐點檢查所有道路取樣點，不再隔點跳查，避免髮夾彎處漏判）
+      // overhang：允許樹冠伸出路肩的比例（闊葉樹冠在高處，可稍微探到路肩上方）
+      const tooCloseToRoad = (tx, tz, w, overhang = 0) => {
+        const clearance = ROAD_HALF_WIDTH + 1.0 + w * (0.5 - overhang);
         const gx = Math.floor(tx / GRID_CELL), gz = Math.floor(tz / GRID_CELL);
-        let tooCloseToRoad = false;
-        for (let dx = -1; dx <= 1 && !tooCloseToRoad; dx++) {
-          for (let dz = -1; dz <= 1 && !tooCloseToRoad; dz++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          for (let dz = -1; dz <= 1; dz++) {
             const bkt = roadSpatialGrid.get(`${gx + dx},${gz + dz}`);
             if (!bkt) continue;
             for (let k = 0; k < bkt.length; k++) {
-              if (Math.hypot(tx - bkt[k].x, tz - bkt[k].z) < clearance) { tooCloseToRoad = true; break; }
+              if (Math.hypot(tx - bkt[k].x, tz - bkt[k].z) < clearance) return true;
             }
           }
         }
-        if (tooCloseToRoad) continue;
+        return false;
+      };
+      const plant = (kind, tx, tz, w, h, overhang = 0) => {
+        if (DEM && !demContains(tx, tz, 2)) return false;
+        if (bend22Plaza && Math.hypot(tx - bend22Plaza.center.x, tz - bend22Plaza.center.z) < 13 + w * 0.5) return false;   // 觀景廣場留空
+        if (tooCloseToRoad(tx, tz, w, overhang)) return false;
+        if (Math.hypot(tx - hotel36Zone.x, tz - hotel36Zone.z) < 34 + w * 0.5) return false;
+        if (Math.hypot(tx - island36Zone.x, tz - island36Zone.z) < 20) return false;   // 第 36 彎彎心草坡島   // 第 36 彎雲海大飯店平台與建築
+        // 畫面上畫的是 20 m 一格的粗地形網格，陡坡與路邊會比精確地形低好幾公尺：兩者取較低者，樹才不會懸空
+        const meshY = terrainMeshHeightAt ? terrainMeshHeightAt(tx, tz) : Infinity;
+        const ty = Math.min(getTerrainHeightAt(tx, tz), isFinite(meshY) ? meshY : Infinity);
+        if (blocksPylonView36(tx, tz, ty + h)) return false;   // 別擋住從第 36 彎望向高壓電塔的視線
         dummy.position.set(tx, ty - 0.2, tz);
         dummy.rotation.set(0, vrnd() * Math.PI, 0);
         dummy.scale.set(w, h, w);
         dummy.updateMatrix();
         speciesMats_list[kind].push(dummy.matrix.clone());
         placed++;
+        return true;
+      };
+
+      while (placed < TREE_TARGET && attempts < TREE_TARGET * 8) {
+        attempts++;
+        const refIdx = Math.floor(vrnd() * NUM_SAMPLES);
+        const refSample = roadSamples[refIdx];
+        const kind = pickKind(refIdx / NUM_SAMPLES);
+        const sp = SPECIES[kind === 'areca' ? 'areca0' : kind];
+        const w = sp.w[0] + vrnd() * (sp.w[1] - sp.w[0]), h = sp.h[0] + vrnd() * (sp.h[1] - sp.h[0]);
+        const sideSign = vrnd() < 0.5 ? -1 : 1;
+        const ovh = kind === 'broad' ? 0.18 : 0;
+        const minOff = ROAD_HALF_WIDTH + 1.0 + w * (0.5 - ovh);
+        const offset = minOff + Math.pow(vrnd(), 2.4) * TREE_BAND;   // 越靠近路邊越密
+        const along = (vrnd() - 0.5) * 6;
+        const tx = refSample.pos.x + refSample.right.x * sideSign * offset + refSample.flatTangent.x * along;
+        const tz = refSample.pos.z + refSample.right.z * sideSign * offset + refSample.flatTangent.z * along;
+
+        if (kind === 'areca') {
+          // 檳榔樹成叢種植：一叢 3～8 棵、彼此相距約 1.5～6 m，高矮不一、三種造型混合
+          const n = 3 + Math.floor(vrnd() * 6);
+          for (let m = 0; m < n; m++) {
+            const ang = vrnd() * Math.PI * 2, rad = m === 0 ? 0 : 1.5 + vrnd() * 4.5;
+            const v = 'areca' + Math.floor(vrnd() * 3);
+            const wm = sp.w[0] + vrnd() * (sp.w[1] - sp.w[0]);
+            plant(v, tx + Math.cos(ang) * rad, tz + Math.sin(ang) * rad, wm, h * (0.75 + vrnd() * 0.4));
+          }
+        } else {
+          plant(kind, tx, tz, w, h, ovh);
+        }
       }
       Object.keys(SPECIES).forEach(k => {
         const arr = speciesMats_list[k];
@@ -1973,56 +2356,6 @@
         inst.frustumCulled = false;
         scene.add(inst);
       });
-
-      // 高海拔「群彎」與「平路」一帶的整齊高山烏龍茶園梯田（InstancedMesh）
-      const teaRowGeo = new THREE.BoxGeometry(1.15, 0.78, 5.4);
-      const teaRowMat = new THREE.MeshStandardMaterial({ color: 0x65a30d, roughness: 0.82 });
-      const teaMaxCount = 950;
-      const teaInst = new THREE.InstancedMesh(teaRowGeo, teaRowMat, teaMaxCount);
-      const teaCol = new THREE.Color();
-      let teaPlaced = 0;
-
-      for (let sIdx = 1450; sIdx < NUM_SAMPLES - 60 && teaPlaced < teaMaxCount; sIdx += 7) {
-        const rs = roadSamples[sIdx];
-        const rowAngle = Math.atan2(rs.flatTangent.x, rs.flatTangent.z);
-        [-1, 1].forEach(sideSign => {
-          for (let tier = 0; tier < 3 && teaPlaced < teaMaxCount; tier++) {
-            const distFromRoad = 12.5 + tier * 4.2 + (Math.random() - 0.5) * 1.2;
-            const tx = rs.pos.x + rs.right.x * sideSign * distFromRoad;
-            const tz = rs.pos.z + rs.right.z * sideSign * distFromRoad;
-
-            const gx = Math.floor(tx / GRID_CELL);
-            const gz = Math.floor(tz / GRID_CELL);
-            let nearRoad = false;
-            for (let dx = -1; dx <= 1 && !nearRoad; dx++) {
-              for (let dz = -1; dz <= 1 && !nearRoad; dz++) {
-                const b = roadSpatialGrid.get(`${gx + dx},${gz + dz}`);
-                if (!b) continue;
-                for (let k = 0; k < b.length; k += 2) {
-                  if (Math.hypot(tx - b[k].x, tz - b[k].z) < 8.8) {
-                    nearRoad = true;
-                    break;
-                  }
-                }
-              }
-            }
-            if (nearRoad) continue;
-
-            const ty = getTerrainHeightAt(tx, tz);
-            dummy.position.set(tx, ty + 0.32, tz);
-            dummy.rotation.set(0, rowAngle + (Math.random() - 0.5) * 0.12, 0);
-            dummy.scale.set(0.9 + Math.random() * 0.25, 0.85 + Math.random() * 0.3, 0.85 + Math.random() * 0.35);
-            dummy.updateMatrix();
-            teaInst.setMatrixAt(teaPlaced, dummy.matrix);
-
-            teaCol.setHSL(0.22 + Math.random() * 0.04, 0.72, 0.34 + Math.random() * 0.09);
-            teaInst.setColorAt(teaPlaced, teaCol);
-            teaPlaced++;
-          }
-        });
-      }
-      teaInst.count = teaPlaced;
-      scene.add(teaInst);
 
       // 西側嘉南平原方向遠景山腰雲海層（增添高海拔爬升俯瞰空間感）
       const cloudGroup = new THREE.Group();
@@ -2044,9 +2377,13 @@
         cm.rotation.y = Math.random() * Math.PI;
         cloudGroup.add(cm);
       }
+      // 清朗天氣不顯示（照片中只有一層霾、看得到平原），薄霧／濃霧時才出現
+      cloudGroup.visible = currentFogIdx > 0;
+      valleyCloudGroup = cloudGroup;
       scene.add(cloudGroup);
     }
 
+    let valleyCloudGroup = null;
     buildTerrainAndCreek();
     buildGuardrails();
     // =========================================================================
@@ -2096,6 +2433,8 @@
       const ditchMat = new THREE.MeshStandardMaterial({ color: 0x5d5d58, roughness: 0.95, side: THREE.DoubleSide });
 
       // --- 邊坡與排水溝（上邊坡側，連續分段） ---
+      const wallTopAt = { '-1': new Float32Array(N + 1).fill(NaN), '1': new Float32Array(N + 1).fill(NaN) };   // 邊坡頂（外偏移, 高度）供灌叢帶使用
+      const wallTopOff = { '-1': new Float32Array(N + 1), '1': new Float32Array(N + 1) };
       let wallP = [], wallUV = [], wallI = [], ditP = [], ditI = [], run = 0, acc = 0;
       const flush = () => {
         if (wallP.length >= 12) {
@@ -2123,6 +2462,7 @@
         const P = (off, y) => [sm.pos.x + sm.right.x * sd * off, sm.pos.y + y, sm.pos.z + sm.right.z * sd * off];
         const base = wallP.length / 3;
         wallP.push(...P(6.2, -0.25), ...P(topOff, Math.max(2.5, h)));
+        wallTopAt[sd][i] = Math.max(2.5, h); wallTopOff[sd][i] = topOff;
         wallUV.push(acc * 0.12, 0, acc * 0.12, Math.max(2.5, h) * 0.13);
         if (base >= 2) wallI.push(base - 2, base, base - 1, base - 1, base, base + 1);
         const db = ditP.length / 3;
@@ -2130,6 +2470,139 @@
         if (db >= 4) for (let k = 0; k < 3; k++) ditI.push(db - 4 + k, db + k, db - 3 + k, db - 3 + k, db + k, db + 1 + k);
       }
       flush();
+
+      // --- 路緣連續灌叢帶（像護欄一樣沿路整條拉出來的帶狀網格） ---
+      // 位置依路旁狀況：有邊坡 → 長在邊坡頂上；有護欄 → 從護欄後方長上來；都沒有 → 長在路肩外地面
+      {
+        const HW = 1024, HH = 256, hr = mulberry32(7310);
+        const hc = document.createElement('canvas'); hc.width = HW; hc.height = HH;
+        const hg = hc.getContext('2d');
+        // 可左右無縫重複的上緣起伏
+        const ph = [hr() * 6.283, hr() * 6.283, hr() * 6.283];
+        const topY = x => HH * (0.2 + 0.1 * Math.sin(x / HW * 6.283 * 3 + ph[0]) + 0.06 * Math.sin(x / HW * 6.283 * 7 + ph[1]) + 0.04 * Math.sin(x / HW * 6.283 * 17 + ph[2]));
+        const hblob = (x, y, rad, col) => {
+          hg.fillStyle = col;
+          for (const dx of [-HW, 0, HW]) { hg.beginPath(); hg.ellipse(x + dx, y, rad, rad * 0.8, 0, 0, 6.283); hg.fill(); }
+        };
+        for (let i = 0; i < 2600; i++) {
+          const x = hr() * HW, ty = topY(x);
+          const y = ty + 8 + Math.pow(hr(), 0.8) * (HH - ty);
+          const lit = 1 - (y - ty) / (HH - ty);   // 上緣受光、下方陰暗
+          hblob(x, y, 8 + hr() * 16, `hsl(${90 + hr() * 34},${34 + hr() * 20}%,${8 + hr() * 9 + lit * 14}%)`);
+        }
+        // 往上探出的蕨葉與細枝，打破整齊的上緣
+        for (let f = 0; f < 70; f++) {
+          const x0 = hr() * HW, y0 = topY(x0) + 18, a = -Math.PI / 2 + (hr() - 0.5) * 1.8, len = 24 + hr() * 40;
+          hg.strokeStyle = `hsl(${95 + hr() * 25},42%,${20 + hr() * 14}%)`; hg.lineWidth = 2;
+          for (let s = 0; s < 12; s++) {
+            const t = s / 12, px = x0 + Math.cos(a) * len * t, py = y0 + Math.sin(a) * len * t, l = 8 * (1 - t);
+            for (const da of [-1.1, 1.1]) for (const dx of [-HW, 0, HW]) {
+              hg.beginPath(); hg.moveTo(px + dx, py); hg.lineTo(px + dx + Math.cos(a + da) * l, py + Math.sin(a + da) * l); hg.stroke();
+            }
+          }
+        }
+        const hedgeTex = new THREE.CanvasTexture(hc); hedgeTex.wrapS = THREE.RepeatWrapping; hedgeTex.anisotropy = 4;
+        const hedgeMat = new THREE.MeshLambertMaterial({ map: hedgeTex, alphaTest: 0.45, side: THREE.DoubleSide });
+        hedgeMat.color.setRGB(0.4, 0.43, 0.33);   // 比樹冠再暗一些，貼近照片中路旁灌叢的橄欖綠
+        hedgeMat.onBeforeCompile = (sh) => {
+          sh.uniforms.uWind = windU;
+          sh.vertexShader = sh.vertexShader
+            .replace('#include <common>', 'uniform float uWind;\n#include <common>')
+            .replace('#include <begin_vertex>', `#include <begin_vertex>
+              float hph = position.x * 0.09 + position.z * 0.07;
+              transformed.x += sin(uWind * 1.6 + hph) * 0.10 * uv.y;
+              transformed.z += cos(uWind * 1.3 + hph) * 0.07 * uv.y;`);
+          sh.fragmentShader = sh.fragmentShader.replace('? vLightFront : vLightBack', '? vLightFront : vLightFront').replace('? vIndirectFront : vIndirectBack', '? vIndirectFront : vIndirectFront');
+        };
+        const HEDGE_TEX_LEN = 9;   // 貼圖沿線長度（m）
+
+        [-1, 1].forEach(sd => {
+          // 逐點算出灌叢帶的 [外偏移, 底部高度, 頂部高度]；null 代表此處不種
+          const spec = new Array(N + 1).fill(null);
+          for (let i = 0; i <= N; i++) {
+            const sm = roadSamples[i];
+            if (sd === s36OuterSide && i >= idx36Ref + 2 && i <= idx36Ref + 17) continue;   // 第 36 彎出彎左側是雲海大飯店擋土牆
+            if (sd === -s36OuterSide && i >= idx36Ref - 16 && i <= idx36Ref + 18) continue;  // 第 36 彎彎心是低矮的巨石草坡島，不種高灌叢
+            if (inBend22Plaza(i, sd)) continue;   // 第 22 彎阿里山木牌觀景廣場留空（急彎內側也照種，靠下面的「不回折」檢查避免網格打結）
+            if (sd === s36OuterSide && Math.abs(i - idx36Ref) < 30 &&
+                blocksPylonView36(sm.pos.x + sm.right.x * sd * (ROAD_HALF_WIDTH + 1.25), sm.pos.z + sm.right.z * sd * (ROAD_HALF_WIDTH + 1.25), sm.pos.y + 1.5)) continue;   // 第 36 彎護欄外望向高壓電塔的視野
+            const hgt = 1.9 + 0.7 * Math.sin(i * 0.11 + sd) + 0.5 * Math.sin(i * 0.37 + 2 * sd);   // 1～3 m 起伏
+            let off, base, mode;
+            if (!isNaN(wallTopAt[sd][i])) {
+              off = wallTopOff[sd][i] + 0.5;
+              // 邊坡頂往外的地形可能比擋土牆頂還高，取兩者較高者，免得灌叢被地形埋掉
+              const tg = terrainMeshHeightAt ? terrainMeshHeightAt(sm.pos.x + sm.right.x * sd * off, sm.pos.z + sm.right.z * sd * off) : -Infinity;
+              base = Math.max(sm.pos.y + wallTopAt[sd][i], tg) - 0.35; mode = 0;
+            } else if (parapetAt[sd][i]) {
+              off = ROAD_HALF_WIDTH + 1.05;
+              const tg = getTerrainHeightAt(sm.pos.x + sm.right.x * sd * off, sm.pos.z + sm.right.z * sd * off);
+              base = Math.max(tg, sm.pos.y - 3.5); mode = 1;
+            } else {
+              off = ROAD_HALF_WIDTH + 1.25;
+              base = getTerrainHeightAt(sm.pos.x + sm.right.x * sd * off, sm.pos.z + sm.right.z * sd * off) - 0.2; mode = 2;
+            }
+            // 頂部至少要高出路面一點，才看得到（護欄側從下方長上來）
+            const top = Math.max(base + hgt, mode === 1 ? sm.pos.y + 0.9 + hgt * 0.5 : base + hgt);
+            spec[i] = { off, base: base - 0.4, top, mode };
+          }
+          // 不依護欄／邊坡狀況切段（那樣切換處會斷掉），而是把偏移與高度沿路平滑，讓整條路一條到底
+          const SM = 6;
+          const smoothSpec = spec.map((s, i) => {
+            if (!s) return null;
+            let o = 0, b = 0, t = 0, c = 0;
+            for (let k = i - SM; k <= i + SM; k++) { const q = spec[k]; if (q) { o += q.off; b += q.base; t += q.top - q.base; c++; } }
+            return { off: o / c, base: b / c, top: b / c + t / c };
+          });
+          for (let i = 0; i <= N; i++) spec[i] = smoothSpec[i];
+          let i = 0;
+          while (i <= N) {
+            if (!spec[i]) { i++; continue; }
+            let j = i;
+            while (j + 1 <= N && spec[j + 1]) j++;
+            if (j - i >= 1) {
+              // 四層由前往後、越後越高，讓灌叢帶有約 4 m 的厚度
+              [[0, 1, 0], [1.2, 1.25, 0.37], [2.5, 1.5, 0.71], [3.8, 1.75, 0.19]].forEach(([dOff, hMul, uShift]) => {
+                const pos = [], uvs = [], nrm = [], idx = [];
+                let along = 0, px = null, pz = null, nv = 0, link = false;
+                for (let k = i; k <= j; k++) {
+                  const sm = roadSamples[k], sp = spec[k];
+                  const o = sp.off + dOff;
+                  const x = sm.pos.x + sm.right.x * sd * o, z = sm.pos.z + sm.right.z * sd * o;
+                  // 這一層的這個點落在任何路面上（髮夾彎另一段路、或急彎內側壓回自己的路）→ 斷開，不跨路連線
+                  if (nearOtherRoad(x, z, k, ROAD_HALF_WIDTH + 0.8)) { px = null; link = false; continue; }
+                  if (px !== null) {
+                    // 急彎內側偏移後的點可能往回走（偏移量大於彎道半徑）→ 跳過該點，網格就不會回折打結
+                    const dx = x - px, dz = z - pz;
+                    if (dx * sm.flatTangent.x + dz * sm.flatTangent.z < 0.15) continue;
+                    along += Math.hypot(dx, dz);
+                  }
+                  px = x; pz = z;
+                  // 每層各自貼著所在位置的地形（後層在上坡處不會被埋掉）
+                  // （底部直接貼地形，避免平滑後在狀況切換處浮空；地形掉太深時最多往下 4 m）
+                  const lb = terrainMeshHeightAt ? Math.max(terrainMeshHeightAt(x, z) - 0.4, sm.pos.y - 4) : sp.base;
+                  const Hh = sp.top - sp.base - 0.4;
+                  // 不論哪種路段，頂部至少要高出路面（下邊坡從下面長上來，否則整段看不到）
+                  const top = Math.max(lb + 0.4 + Hh * hMul, sp.top + (hMul - 1) * Hh, sm.pos.y + 0.7 + Hh * 0.5 * hMul);
+                  pos.push(x, lb, z, x, top, z);
+                  const u = along / HEDGE_TEX_LEN + uShift;
+                  uvs.push(u, 0, u, 1);
+                  nrm.push(0, 1, 0, 0, 1, 0);
+                  const b = nv * 2;
+                  if (link) idx.push(b - 2, b, b - 1, b - 1, b, b + 1);
+                  nv++; link = true;
+                }
+                if (nv < 2) return;                const g = new THREE.BufferGeometry();
+                g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+                g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+                g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+                g.setIndex(idx);
+                scene.add(new THREE.Mesh(g, hedgeMat));
+              });
+            }
+            i = j + 1;
+          }
+        });
+      }
 
       // --- 紅白反光導標（下邊坡／外側，急彎外側加密） ---
       const delMats = [];
@@ -2140,6 +2613,8 @@
         [-1, 1].forEach(sd => {
           if (upSide[i] === sd && cutHs[i] > 2.8) return;
           if (innerSide(i) === sd) return;
+          if (parapetAt[sd][i]) return;   // 有混凝土護欄（上緣已有反光條）就不另立導標
+          if (inBend22Plaza(i, sd)) return;
           const sm = roadSamples[i];
           const x = sm.pos.x + sm.right.x * sd * 5.95, z = sm.pos.z + sm.right.z * sd * 5.95;
           if (nearOtherRoad(x, z, i, 5.5)) return;
@@ -2197,230 +2672,303 @@
     const landmarkGroup = new THREE.Group();
     scene.add(landmarkGroup);
 
-    // 6.1 建立第 1～36 彎「紅色雲朵茶樹意象鐵雕牌」＋「斜向橘框凸面反光鏡」
-    function createRedCloudBendSculpture(bendNumber, elevMeters) {
-      const group = new THREE.Group();
+    // 6.1 建立第 1～36 彎「紅色雷射切割鋼板雕牌」：頂端圓牌（編號鏤空）、雲朵樹冠（線框鏤空）、
+    //     彎曲樹幹、左側小雲朵海拔、右側直書標語與茶葉精靈，底部紅色底板立在混凝土護欄頂上
+    // 各彎標語：通常兩行直書，第一行在右、第二行在左；空字串＝不顯示（之後逐彎補上）
+    // 例：34: ['對自己', '許願']
+    const BEND_SIGN_PHRASES = { default: ['', ''] };
+    const BEND_SIGN_W = 0.95, BEND_SIGN_H = 1.9;      // 鋼板外框尺寸（公尺）
+    const bendSignShared = {
+      plateGeo: new THREE.PlaneGeometry(BEND_SIGN_W, BEND_SIGN_H),
+      baseGeo: new THREE.BoxGeometry(0.46, 0.025, 0.26),
+      footGeo: new THREE.BoxGeometry(0.5, 0.3, 0.32),
+      baseMat: new THREE.MeshStandardMaterial({ color: 0xb3121f, roughness: 0.5, metalness: 0.25 }),
+      footMat: new THREE.MeshStandardMaterial({ color: 0x8a877e, roughness: 0.95 })
+    };
+
+    function drawBendSignCanvas(bendNumber, elevMeters, phrase) {
+      const W = 512, H = 1024;
       const c = document.createElement('canvas');
-      c.width = 256;
-      c.height = 512;
-      const ctx = c.getContext('2d');
-      ctx.clearRect(0, 0, 256, 512);
+      c.width = W; c.height = H;
+      const g = c.getContext('2d');
+      const RED = '#c8102e';
+      g.fillStyle = RED; g.strokeStyle = RED;
+      g.lineCap = 'round'; g.lineJoin = 'round';
 
-      // 底座鋼板
-      ctx.fillStyle = '#b91c1c';
-      ctx.fillRect(72, 486, 112, 16);
+      // 以一串圓形做雲朵：先塗滿聯集，再挖掉縮小的聯集，只留雲朵外框線
+      const cloudOutline = (circles, line) => {
+        g.globalCompositeOperation = 'source-over';
+        g.beginPath();
+        circles.forEach(([x, y, r]) => { g.moveTo(x + r, y); g.arc(x, y, r, 0, Math.PI * 2); });
+        g.fill();
+        g.globalCompositeOperation = 'destination-out';
+        g.beginPath();
+        circles.forEach(([x, y, r]) => { g.moveTo(x + r - line, y); g.arc(x, y, r - line, 0, Math.PI * 2); });
+        g.fill();
+        g.globalCompositeOperation = 'source-over';
+      };
+      // 雲朵內的捲雲紋
+      const swirl = (x, y, r, a0, turns, w) => {
+        g.lineWidth = w; g.beginPath();
+        for (let t = 0; t <= 1; t += 0.02) {
+          const a = a0 + t * turns * Math.PI * 2, rr = r * (1 - t * 0.75);
+          const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr;
+          t === 0 ? g.moveTo(px, py) : g.lineTo(px, py);
+        }
+        g.stroke();
+      };
 
-      // 紅色茶樹主幹與分枝
-      ctx.strokeStyle = '#dc2626';
-      ctx.lineCap = 'round';
-      ctx.lineWidth = 24;
-      ctx.beginPath();
-      ctx.moveTo(128, 490);
-      ctx.quadraticCurveTo(134, 340, 124, 195);
-      ctx.stroke();
+      // 1) 樹幹：底部寬、往上彎曲變細，接到雲朵樹冠
+      g.beginPath();
+      g.moveTo(205, 985);
+      g.bezierCurveTo(222, 800, 172, 640, 196, 470);
+      g.bezierCurveTo(204, 420, 214, 400, 226, 386);
+      g.lineTo(250, 392);
+      g.bezierCurveTo(236, 430, 232, 470, 238, 520);
+      g.bezierCurveTo(250, 650, 290, 800, 300, 985);
+      g.closePath(); g.fill();
+      // 樹幹往上的分枝（撐住雲朵左右兩側）
+      g.lineWidth = 12;
+      g.beginPath(); g.moveTo(212, 470); g.quadraticCurveTo(170, 420, 150, 372); g.stroke();
+      g.beginPath(); g.moveTo(232, 440); g.quadraticCurveTo(270, 410, 300, 372); g.stroke();
 
-      // 左側小雲朵枝條（海拔高度）
-      ctx.lineWidth = 12;
-      ctx.beginPath();
-      ctx.moveTo(128, 360);
-      ctx.quadraticCurveTo(86, 340, 74, 310);
-      ctx.stroke();
+      // 2) 雲朵樹冠（線框）＋捲雲紋
+      cloudOutline([[138, 300, 58], [212, 262, 70], [292, 296, 60], [176, 352, 44], [256, 352, 46]], 13);
+      swirl(212, 270, 34, 2.2, 0.9, 9);
+      swirl(140, 306, 26, 4.0, 0.85, 8);
+      swirl(290, 304, 26, 1.0, 0.85, 8);
 
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#dc2626';
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.arc(58, 304, 15, 0, Math.PI * 2);
-      ctx.arc(76, 298, 18, 0, Math.PI * 2);
-      ctx.arc(94, 304, 14, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      // 3) 頂端圓牌（連到雲朵）＋鏤空彎道編號
+      g.lineWidth = 16;
+      g.beginPath(); g.moveTo(205, 190); g.lineTo(210, 205); g.stroke();
+      g.beginPath(); g.arc(200, 110, 92, 0, Math.PI * 2); g.fill();
+      g.globalCompositeOperation = 'destination-out';
+      g.font = '900 112px "Arial Black", Inter, sans-serif';
+      g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(String(bendNumber), 200, 116);
+      g.globalCompositeOperation = 'source-over';
 
-      ctx.fillStyle = '#991b1b';
-      ctx.font = 'bold 14px sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(`${Math.round(elevMeters)}m`, 76, 309);
+      // 4) 左側分枝＋小雲朵（海拔）
+      g.lineWidth = 13;
+      g.beginPath(); g.moveTo(208, 640); g.quadraticCurveTo(170, 600, 140, 588); g.stroke();
+      cloudOutline([[78, 560, 32], [120, 540, 38], [160, 562, 30], [104, 580, 28], [140, 584, 26]], 8);
+      g.font = 'bold 30px "Segoe Script", "Brush Script MT", cursive';
+      g.fillText(`${Math.round(elevMeters)}m`, 120, 563);
 
-      // 右側茶葉精靈剪影
-      ctx.fillStyle = '#dc2626';
-      ctx.beginPath();
-      ctx.arc(166, 375, 22, 0, Math.PI * 2);
-      ctx.fill();
+      // 5) 右側直書標語（書法字）
+      const lines = (Array.isArray(phrase) ? phrase : String(phrase || '').split('\n'))
+        .map(s => [...String(s || '').trim()]).filter(a => a.length).slice(0, 2);
+      if (lines.length) {
+        // 字數多時縮小字級，讓直書範圍維持在 y 420～640（葉帽上方）
+        const maxLen = Math.max(...lines.map(a => a.length));
+        const step = Math.min(52, 220 / maxLen), size = Math.round(step * 0.88);
+        g.font = `bold ${size}px "DFKai-SB", "標楷體", "BiauKai", "KaiTi", serif`;
+        g.textAlign = 'center'; g.textBaseline = 'middle';
+        const colX = lines.length === 2 ? [372, 324] : [330];     // 第一行在右
+        lines.forEach((a, li) => a.forEach((ch, k) =>
+          g.fillText(ch, colX[li] + (k % 2) * 4, 430 + li * step * 0.5 + k * step)));
+        // 標語旁的細線藤蔓，把字連到樹幹
+        g.lineWidth = 5;
+        g.beginPath(); g.moveTo(300, 410); g.bezierCurveTo(290, 500, 300, 600, 262, 700); g.stroke();
+      }
 
-      // 樹冠大型白雲朵
-      ctx.fillStyle = '#ffffff';
-      ctx.strokeStyle = '#dc2626';
-      ctx.lineWidth = 8;
-      ctx.beginPath();
-      ctx.arc(88, 166, 30, 0, Math.PI * 2);
-      ctx.arc(128, 146, 36, 0, Math.PI * 2);
-      ctx.arc(168, 166, 30, 0, Math.PI * 2);
-      ctx.arc(112, 178, 28, 0, Math.PI * 2);
-      ctx.arc(146, 178, 28, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      // 6) 茶葉精靈：葉形頭（尖頂往右上）、鏤空眼睛與笑臉、葉帽、手臂連樹幹
+      g.save();
+      g.translate(360, 770); g.rotate(0.25);
+      g.beginPath();
+      g.moveTo(0, -96);
+      g.bezierCurveTo(70, -60, 78, 40, 0, 92);
+      g.bezierCurveTo(-78, 40, -70, -60, 0, -96);
+      g.fill();
+      g.globalCompositeOperation = 'destination-out';
+      g.lineWidth = 7;
+      g.beginPath(); g.arc(-22, -6, 12, Math.PI * 1.1, Math.PI * 1.9); g.stroke();    // 眯眼
+      g.beginPath(); g.arc(22, -6, 12, Math.PI * 1.1, Math.PI * 1.9); g.stroke();
+      g.beginPath(); g.arc(0, 18, 26, Math.PI * 0.15, Math.PI * 0.85); g.stroke();     // 笑臉
+      g.lineWidth = 4;
+      g.beginPath(); g.moveTo(0, -80); g.quadraticCurveTo(-8, -50, 0, -30); g.stroke(); // 葉脈
+      g.globalCompositeOperation = 'source-over';
+      g.restore();
+      // 葉帽
+      g.beginPath();
+      g.moveTo(330, 676); g.quadraticCurveTo(380, 640, 430, 660); g.quadraticCurveTo(392, 690, 330, 676);
+      g.fill();
+      // 手臂（接到樹幹）
+      g.lineWidth = 14;
+      g.beginPath(); g.moveTo(300, 800); g.quadraticCurveTo(275, 790, 262, 770); g.stroke();
 
-      // 頂端紅色大圓牌＋白色彎道編號（1～36）
-      ctx.fillStyle = '#dc2626';
-      ctx.beginPath();
-      ctx.arc(128, 82, 52, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#fca5a5';
-      ctx.lineWidth = 4;
-      ctx.stroke();
+      // 7) 底部紅色底板
+      g.fillRect(150, 978, 212, 30);
+      return c;
+    }
 
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '900 54px Inter, sans-serif';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(String(bendNumber), 128, 84);
-
-      const tex = new THREE.CanvasTexture(c);
-      const mat = new THREE.MeshBasicMaterial({
-        map: tex,
-        transparent: true,
-        alphaTest: 0.15,
-        side: THREE.DoubleSide
+    function createRedCloudBendSculpture(bendNumber, elevMeters, onBarrier) {
+      const group = new THREE.Group();
+      const phrase = BEND_SIGN_PHRASES[bendNumber] || BEND_SIGN_PHRASES.default;
+      const tex = new THREE.CanvasTexture(drawBendSignCanvas(bendNumber, elevMeters, phrase));
+      tex.anisotropy = 4;
+      const front = new THREE.MeshStandardMaterial({
+        map: tex, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.5, metalness: 0.2,
+        emissive: 0x6a6a6a, emissiveMap: tex          // 烤漆紅在背光面也維持鮮紅
       });
-      const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 3.5), mat);
-      mesh.position.y = 1.75;
-      group.add(mesh);
+      // 鋼板厚度：後面再疊一片偏暗的同形鋼板，斜看時有切割邊的厚度感
+      const edge = new THREE.MeshStandardMaterial({
+        map: tex, alphaTest: 0.5, side: THREE.DoubleSide, color: 0x8a8a8a, roughness: 0.6, metalness: 0.2
+      });
+      const baseY = onBarrier ? 0.025 : 0.3;      // 底板頂面（相對 group 原點）
+      const plate = new THREE.Mesh(bendSignShared.plateGeo, front);
+      plate.position.y = baseY + BEND_SIGN_H / 2 - 0.02;
+      const plateB = new THREE.Mesh(bendSignShared.plateGeo, edge);
+      plateB.position.set(0, plate.position.y, -0.012);
+      group.add(plate, plateB);
+      // 3D 底板（鋼板），沒有護欄的地方改用小混凝土基座
+      const base = new THREE.Mesh(bendSignShared.baseGeo, bendSignShared.baseMat);
+      base.position.y = baseY - 0.0125;
+      group.add(base);
+      if (!onBarrier) {
+        const foot = new THREE.Mesh(bendSignShared.footGeo, bendSignShared.footMat);
+        foot.position.y = 0.13;                   // 頂面 0.28（底板正下方），底部略埋入地面
+        group.add(foot);
+      }
       return group;
     }
 
-function createConvexMirrorMesh() {
+// 道路凸面反光鏡：橘色立柱在鏡子「後方」，鏡背中央突起的六角座板用抱箍夾在柱上，
+// 柱頂高出鏡框並有黑色柱帽；鏡背為不鏽鋼殼，壓有放射狀加強肋。
+// 座標：headGroup 原點在立柱軸線上，+z 朝向道路（lookAt 會把 +z 轉向目標）。
+// 柱頂只比鏡框頂（鏡心 2.45 m＋外框半徑 0.424 m ≈ 2.874 m）高約 6 cm
+const MIRROR_POLE_H = 2.93;
+let convexMirrorShared = null;
+function getConvexMirrorShared() {
+  if (convexMirrorShared) return convexMirrorShared;
+  const RIM_Z = 0.20, A = 0.39;              // 鏡框平面（距柱軸）與鏡面半徑
+  const BACK_H = 0.06;                        // 鏡背殼凸出深度
+  const BACK_R = (A * A + BACK_H * BACK_H) / (2 * BACK_H);
+  const BACK_T = Math.asin(A / BACK_R);
+  const BACK_CZ = RIM_Z + BACK_R * Math.cos(BACK_T);
+  const backZ = r => BACK_CZ - Math.sqrt(BACK_R * BACK_R - r * r); // 鏡背殼表面 z
+  const GLASS_R = 0.58, GLASS_T = Math.asin(A / GLASS_R);
+
+  const steel = new THREE.MeshStandardMaterial({ color: 0xd3d8dc, metalness: 0.4, roughness: 0.38 }); // 場景無環境貼圖，金屬度不可太高否則發黑
+  const steelDark = new THREE.MeshStandardMaterial({ color: 0xb4bac0, metalness: 0.45, roughness: 0.32 });
+  const orange = new THREE.MeshStandardMaterial({ color: 0xf26a1b, roughness: 0.45, metalness: 0.1 });
+  const black = new THREE.MeshStandardMaterial({ color: 0x1c1c1c, roughness: 0.7 });
+  const glassMat = new THREE.MeshStandardMaterial({ color: 0xc4d0da, metalness: 0.5, roughness: 0.14, emissive: 0x46525e });
+
+  // 加強肋：扁平膠囊（圓柱＋兩端半球），沿鏡背曲面略微傾斜
+  const ribCyl = new THREE.CylinderGeometry(0.024, 0.024, 1, 10, 1, true);
+  ribCyl.rotateZ(Math.PI / 2);                 // 沿 x 軸
+  const ribEnd = new THREE.SphereGeometry(0.024, 10, 8);
+
+  convexMirrorShared = {
+    RIM_Z, A, BACK_R, BACK_T, BACK_CZ, backZ, GLASS_R, GLASS_T,
+    steel, steelDark, orange, black, glassMat, ribCyl, ribEnd,
+    pole: new THREE.CylinderGeometry(0.045, 0.045, MIRROR_POLE_H, 14),
+    cap: new THREE.CylinderGeometry(0.05, 0.05, 0.05, 14),
+    back: new THREE.SphereGeometry(BACK_R, 48, 6, 0, Math.PI * 2, 0, BACK_T),
+    glass: new THREE.SphereGeometry(GLASS_R, 48, 16, 0, Math.PI * 2, 0, GLASS_T),
+    rim: new THREE.TorusGeometry(A + 0.012, 0.022, 10, 56),
+    hub: new THREE.CylinderGeometry(0.095, 0.095, 0.016, 6),
+    block: new THREE.BoxGeometry(0.11, 0.15, 1),
+    strap: new THREE.TorusGeometry(0.052, 0.009, 6, 16, Math.PI),
+    strapEnd: new THREE.BoxGeometry(0.02, 0.022, 1),
+    bolt: new THREE.CylinderGeometry(0.011, 0.011, 0.03, 6),
+  };
+  return convexMirrorShared;
+}
+
+// groundDrop：柱底比原點低多少（外側地面較低時柱子往下接地）
+function createConvexMirrorMesh(groundDrop = 0) {
+  const S = getConvexMirrorShared();
   const mirrorGroup = new THREE.Group();
 
-  // =====================================
-  // 1. 鍍鋅鋼管立柱
-  // =====================================
-  const pole = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.055, 0.065, 2.75, 12),
-    new THREE.MeshStandardMaterial({
-      color: 0x94a3b8,
-      metalness: 0.7,
-      roughness: 0.3
-    })
-  );
-  pole.position.y = 1.375;
+  // 1. 橘色立柱（高出鏡框）＋黑色柱帽
+  const pole = new THREE.Mesh(S.pole, S.orange);
+  pole.scale.y = (MIRROR_POLE_H + groundDrop) / MIRROR_POLE_H;
+  pole.position.y = (MIRROR_POLE_H - groundDrop) / 2;
   mirrorGroup.add(pole);
+  const cap = new THREE.Mesh(S.cap, S.black);
+  cap.position.y = MIRROR_POLE_H + 0.02;
+  mirrorGroup.add(cap);
 
-  // =====================================
-  // 2. 鏡面旋轉組
-  // =====================================
+  // 2. 鏡頭旋轉組（繞立柱轉向來車）
   const headGroup = new THREE.Group();
   headGroup.position.set(0, 2.45, 0);
 
-  // =====================================
-  // 3. 鏡子背後的橘色外殼
-  // =====================================
-  const housing = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.46, 0.46, 0.13, 40),
-    new THREE.MeshStandardMaterial({
-      color: 0xf97316,
-      roughness: 0.65
-    })
-  );
-  housing.rotation.x = Math.PI / 2;
-  housing.position.z = -0.025;
-  headGroup.add(housing);
+  // 3. 不鏽鋼鏡背殼（向後凸）
+  const back = new THREE.Mesh(S.back, S.steel);
+  back.rotation.x = -Math.PI / 2;
+  back.position.z = S.BACK_CZ;
+  headGroup.add(back);
 
-  // =====================================
-  // 4. 黑色內側墊圈
-  // =====================================
-  const gasket = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.405, 0.405, 0.045, 40),
-    new THREE.MeshStandardMaterial({
-      color: 0x292524,
-      roughness: 0.85
-    })
-  );
-  gasket.rotation.x = Math.PI / 2;
-  gasket.position.z = 0.055;
-  headGroup.add(gasket);
+  // 4. 放射狀加強肋（長短交錯 8 支）
+  for (let k = 0; k < 8; k++) {
+    const r0 = k % 2 ? 0.17 : 0.12, r1 = k % 2 ? 0.30 : 0.345;
+    const z0 = S.backZ(r0) - 0.008, z1 = S.backZ(r1) - 0.008;
+    const len = Math.hypot(r1 - r0, z1 - z0);
+    const arm = new THREE.Group();
+    arm.rotation.z = k * Math.PI / 4 + Math.PI / 8;
+    const tilt = new THREE.Group();
+    tilt.position.set(r0, 0, z0);
+    tilt.rotation.y = -Math.atan2(z1 - z0, r1 - r0);
+    const body = new THREE.Mesh(S.ribCyl, S.steelDark);
+    body.scale.set(len, 1, 1);
+    body.position.x = len / 2;
+    const e0 = new THREE.Mesh(S.ribEnd, S.steelDark);
+    const e1 = new THREE.Mesh(S.ribEnd, S.steelDark);
+    e1.position.x = len;
+    tilt.add(body, e0, e1);
+    tilt.scale.z = 0.55;                       // 壓扁，貼在鏡背上
+    arm.add(tilt);
+    headGroup.add(arm);
+  }
 
-  // =====================================
-  // 5. 橘色外框
-  // =====================================
-  const rim = new THREE.Mesh(
-    new THREE.TorusGeometry(0.425, 0.045, 12, 48),
-    new THREE.MeshStandardMaterial({
-      color: 0xfb923c,
-      roughness: 0.5
-    })
-  );
-  rim.position.z = 0.075;
+  // 5. 鏡背中央突起的六角座板
+  const hubZ = S.backZ(0) - 0.008;
+  const hub = new THREE.Mesh(S.hub, S.steel);
+  hub.rotation.x = Math.PI / 2;
+  hub.position.z = hubZ;
+  headGroup.add(hub);
+  for (let k = 0; k < 6; k++) {
+    const a = k * Math.PI / 3;
+    const bolt = new THREE.Mesh(S.bolt, S.steelDark);
+    bolt.rotation.x = Math.PI / 2;
+    bolt.position.set(Math.cos(a) * 0.065, Math.sin(a) * 0.065, hubZ - 0.012);
+    headGroup.add(bolt);
+  }
+
+  // 6. 座板上的固定座＋兩道抱箍夾住立柱
+  const blockFront = hubZ - 0.008, blockBack = 0.05;
+  const block = new THREE.Mesh(S.block, S.steelDark);
+  block.scale.z = blockFront - blockBack;
+  block.position.z = (blockFront + blockBack) / 2;
+  headGroup.add(block);
+  for (const sy of [-0.05, 0.05]) {
+    const strap = new THREE.Mesh(S.strap, S.steelDark);
+    strap.rotation.x = -Math.PI / 2;           // 半圓繞到立柱後方
+    strap.position.y = sy;
+    headGroup.add(strap);
+    for (const sx of [-1, 1]) {
+      const end = new THREE.Mesh(S.strapEnd, S.steelDark);
+      end.scale.z = blockBack + 0.004;
+      end.position.set(sx * 0.052, sy, (blockBack + 0.004) / 2 - 0.002);
+      headGroup.add(end);
+    }
+  }
+
+  // 7. 橘色鏡框
+  const rim = new THREE.Mesh(S.rim, S.orange);
+  rim.position.z = S.RIM_Z;
   headGroup.add(rim);
 
-  // =====================================
-  // 6. 銀色凸面反射鏡
-  // =====================================
-  // 利用球面的一部分製作真正的凸面效果
-  const mirrorRadius = 0.58;
-  const mirrorAngle = Math.asin(0.39 / mirrorRadius);
-
-  const glass = new THREE.Mesh(
-    new THREE.SphereGeometry(
-      mirrorRadius,
-      48,
-      32,
-      0,
-      Math.PI * 2,
-      0,
-      mirrorAngle
-    ),
-    new THREE.MeshStandardMaterial({
-      color: 0xdce5ed,
-      metalness: 0.85,
-      roughness: 0.18,
-      side: THREE.DoubleSide
-    })
-  );
-
+  // 8. 銀色凸面鏡面（向前凸）
+  const glass = new THREE.Mesh(S.glass, S.glassMat);
   glass.rotation.x = Math.PI / 2;
-  glass.position.z = 0.075 - mirrorRadius * Math.cos(mirrorAngle);
+  glass.position.z = S.RIM_Z - S.GLASS_R * Math.cos(S.GLASS_T);
   headGroup.add(glass);
 
-  // =====================================
-  // 7. 上緣橘色遮陽帽簷
-  // =====================================
-  const visor = new THREE.Mesh(
-    new THREE.TorusGeometry(
-      0.445,
-      0.035,
-      10,
-      40,
-      Math.PI
-    ),
-    new THREE.MeshStandardMaterial({
-      color: 0xea580c,
-      roughness: 0.5
-    })
-  );
-  visor.position.z = 0.095;
-  headGroup.add(visor);
-
-  // =====================================
-  // 8. 背後固定支架
-  // =====================================
-  const bracket = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.035, 0.035, 0.32, 10),
-    new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      metalness: 0.7,
-      roughness: 0.35
-    })
-  );
-  bracket.rotation.x = Math.PI / 2;
-  bracket.position.z = -0.22;
-  headGroup.add(bracket);
-
-  // =====================================
-  // 9. 組合
-  // =====================================
   mirrorGroup.add(headGroup);
   mirrorGroup.userData.head = headGroup;
-
   return mirrorGroup;
 }
 
@@ -2429,15 +2977,26 @@ function createConvexMirrorMesh() {
 
       // 1. 僅在 1～36 彎實測座標擺放紅色雲朵茶樹鐵雕牌
       bendMarkers.forEach(bm => {
-        const s = roadSamples[bm.sampleIndex];
+        let s = roadSamples[bm.sampleIndex];
         const prevT = roadSamples[Math.max(0, bm.sampleIndex - 5)].flatTangent;
         const nextT = roadSamples[Math.min(NUM_SAMPLES, bm.sampleIndex + 5)].flatTangent;
         const crossY = prevT.x * nextT.z - prevT.z * nextT.x;
         // 外側懸崖方向：右轉時左側(-1)為外側，左轉時右側(+1)為外側
         const outerSide = crossY > 0 ? -1 : 1;
 
-        const sculpture = createRedCloudBendSculpture(bm.bendNum, bm.ele);
-        const signPos = s.pos.clone().addScaledVector(s.right, outerSide * (ROAD_HALF_WIDTH + 0.55));
+        // 外側有混凝土護欄時，雕牌底板直接鎖在護欄頂（頂面中心離迎車面 0.29 m、高 0.83 m）
+        // 彎心 ±3 個取樣點內有護欄就移到最近的護欄點上（避免剛好落在護欄段斷開處）
+        let barrierIdx = -1;
+        for (const d of [0, 1, -1, 2, -2, 3, -3]) {
+          const k = Math.max(0, Math.min(NUM_SAMPLES, bm.sampleIndex + d));
+          if (parapetAt[outerSide][k]) { barrierIdx = k; break; }
+        }
+        const onBarrier = barrierIdx >= 0;
+        if (onBarrier) s = roadSamples[barrierIdx];
+        const sculpture = createRedCloudBendSculpture(bm.bendNum, bm.ele, onBarrier);
+        const signPos = onBarrier
+          ? s.pos.clone().addScaledVector(s.right, outerSide * (ROAD_HALF_WIDTH + 0.35 + 0.29)).add(new THREE.Vector3(0, 0.83, 0))
+          : s.pos.clone().addScaledVector(s.right, outerSide * (ROAD_HALF_WIDTH + 0.55));
         sculpture.position.copy(signPos);
         const lookTarget = signPos.clone().addScaledVector(s.flatTangent, -12.0).addScaledVector(s.right, -outerSide * 4.0);
         sculpture.lookAt(lookTarget.x, signPos.y, lookTarget.z);
@@ -2447,6 +3006,8 @@ function createConvexMirrorMesh() {
 
       // 2. 獨立抽出的反光鏡自動擺放條件：沿全線掃描局部曲率峰值（所有轉彎處自動設置）
       buildAutoConvexMirrors(placedSignPositions);
+      // 3. 彎道線形導引雙箭頭牌（避開雕牌與反光鏡）
+      buildChevronSigns(placedSignPositions);
     }
 
     function buildAutoConvexMirrors(placedSignPositions = []) {
@@ -2478,7 +3039,10 @@ function createConvexMirrorMesh() {
         // 擺設在彎心略偏出彎側的外側路肩（讓入彎來車視線正好垂直望見鏡面）
         const mirrorIdx = Math.min(NUM_SAMPLES - 6, i + 2);
         const mirrorSample = roadSamples[mirrorIdx];
-        const mirrorPos = mirrorSample.pos.clone().addScaledVector(mirrorSample.right, outerSide * (ROAD_HALF_WIDTH + 0.65));
+        // 有混凝土護欄時立在護欄背後（護欄背面底部在路緣外 0.77 m），否則立在路肩
+        const mirrorOff = k => parapetAt[outerSide][k] ? ROAD_HALF_WIDTH + 0.35 + 0.42 + 0.3 : ROAD_HALF_WIDTH + 0.65;
+        let mirrorPosIdx = mirrorIdx;
+        const mirrorPos = mirrorSample.pos.clone().addScaledVector(mirrorSample.right, outerSide * mirrorOff(mirrorIdx));
 
         // 檢查是否過於貼近紅色彎道牌（若重疊則順延微調或跳過）
         let overlapsSign = false;
@@ -2490,7 +3054,8 @@ function createConvexMirrorMesh() {
         }
         if (overlapsSign) {
           const altSample = roadSamples[Math.min(NUM_SAMPLES - 6, mirrorIdx + 3)];
-          mirrorPos.copy(altSample.pos).addScaledVector(altSample.right, outerSide * (ROAD_HALF_WIDTH + 0.65));
+          mirrorPosIdx = Math.min(NUM_SAMPLES - 6, mirrorIdx + 3);
+          mirrorPos.copy(altSample.pos).addScaledVector(altSample.right, outerSide * mirrorOff(mirrorPosIdx));
         }
 
         // 檢查是否侵入上下層鄰近柏油車道
@@ -2505,16 +3070,188 @@ function createConvexMirrorMesh() {
         }
         if (encroachesRoad) continue;
 
-        const mirror = createConvexMirrorMesh();
+        // 地面高度：上邊坡太高（會埋進坡裡）就不設；略高則柱底墊到坡面；較低則柱子往下接地
+        const groundY = terrainMeshHeightAt ? terrainMeshHeightAt(mirrorPos.x, mirrorPos.z) : getTerrainHeightAt(mirrorPos.x, mirrorPos.z);
+        if (groundY > mirrorPos.y + 0.6) continue;
+        if (groundY > mirrorPos.y) mirrorPos.y = groundY - 0.05;
+        const mirrorDrop = Math.min(4, Math.max(parapetAt[outerSide][mirrorPosIdx] ? 0.35 : 0.1, mirrorPos.y - groundY + 0.1));
+        const mirror = createConvexMirrorMesh(mirrorDrop);
         mirror.position.copy(mirrorPos);
         const mirrorAim = mirrorPos.clone()
           .addScaledVector(mirrorSample.flatTangent, -14.0)
           .addScaledVector(mirrorSample.right, -outerSide * 12.5);
         mirror.userData.head.lookAt(mirrorAim.x, mirrorPos.y + 1.4, mirrorAim.z);
         landmarkGroup.add(mirror);
+        placedSignPositions.push(mirrorPos);
 
         lastMirrorIdx = i;
       }
+    }
+
+    // 6.2 彎道線形導引標誌（雙箭頭牌）：鍍鋅單柱＋U 形托架，左右各一片黃底黑箭頭鋁板，
+    //     兩片各自微轉向一個來車方向，箭頭指向該方向車流的行進方向。設在彎道外側。
+    // 座標：+z 朝路面，左片（-x）給由 -x 方向駛來（往 +x 走）的車看，箭頭為「>」
+    let chevronShared = null;
+    function getChevronShared() {
+      if (chevronShared) return chevronShared;
+      const drawBoard = pointRight => {
+        const W = 128, H = 192;
+        const c = document.createElement('canvas');
+        c.width = W; c.height = H;
+        const g = c.getContext('2d');
+        g.fillStyle = '#e9a51c'; g.fillRect(0, 0, W, H);
+        // 鋁板邊緣捲邊與日曬褪色
+        g.strokeStyle = '#c88a16'; g.lineWidth = 6; g.strokeRect(3, 3, W - 6, H - 6);
+        const fade = g.createLinearGradient(0, 0, 0, H);
+        fade.addColorStop(0, 'rgba(255,240,200,0.10)'); fade.addColorStop(1, 'rgba(90,70,30,0.12)');
+        g.fillStyle = fade; g.fillRect(0, 0, W, H);
+        // 黑色箭頭（V 形）
+        g.save();
+        if (!pointRight) { g.translate(W, 0); g.scale(-1, 1); }
+        g.fillStyle = '#16150f';
+        g.beginPath();
+        g.moveTo(14, 18); g.lineTo(58, 18); g.lineTo(112, 96); g.lineTo(58, 174); g.lineTo(14, 174); g.lineTo(68, 96);
+        g.closePath(); g.fill();
+        g.restore();
+        const t = new THREE.CanvasTexture(c);
+        t.anisotropy = 4;
+        return t;
+      };
+      const metal = new THREE.MeshStandardMaterial({ color: 0xa7adb2, metalness: 0.45, roughness: 0.45 });
+      const back = new THREE.MeshStandardMaterial({ color: 0x9a9d9f, metalness: 0.3, roughness: 0.6 });
+      const face = tex => new THREE.MeshStandardMaterial({
+        map: tex, roughness: 0.55, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.18 // 反光膜
+      });
+      const faceR = face(drawBoard(true)), faceL = face(drawBoard(false));
+      // BoxGeometry 材質順序：+x, -x, +y, -y, +z(正面), -z(背面)
+      chevronShared = {
+        metal,
+        boardGeo: new THREE.BoxGeometry(0.42, 0.62, 0.012),
+        matsRight: [back, back, back, back, faceR, back],
+        matsLeft: [back, back, back, back, faceL, back],
+        poleGeo: new THREE.CylinderGeometry(0.03, 0.03, 1, 10),
+        uGeo: new THREE.TorusGeometry(0.21, 0.024, 8, 20, Math.PI),
+        tipGeo: new THREE.CylinderGeometry(0.024, 0.024, 0.16, 8)
+      };
+      return chevronShared;
+    }
+
+    // groundDrop：柱底比路面低多少（外側懸崖時柱子要往下接到地面）
+    function createChevronSignPair(groundDrop = 0.15) {
+      const S = getChevronShared();
+      const group = new THREE.Group();
+      const POLE_TOP = 1.2, U_R = 0.21;
+      const pole = new THREE.Mesh(S.poleGeo, S.metal);
+      pole.scale.y = POLE_TOP + groundDrop;
+      pole.position.y = (POLE_TOP - groundDrop) / 2;
+      group.add(pole);
+      // U 形托架：下半圓，底部接柱頂
+      const u = new THREE.Mesh(S.uGeo, S.metal);
+      u.rotation.z = Math.PI;
+      u.position.y = POLE_TOP + U_R;
+      group.add(u);
+      [-1, 1].forEach(sx => {
+        const tip = new THREE.Mesh(S.tipGeo, S.metal);
+        tip.position.set(sx * U_R, POLE_TOP + U_R + 0.08, 0);
+        group.add(tip);
+        // 牌面鎖在托架末端前方，各自朝自己負責的來車方向轉 20°
+        const board = new THREE.Mesh(S.boardGeo, sx < 0 ? S.matsRight : S.matsLeft);
+        board.position.set(sx * (U_R + 0.02), POLE_TOP + U_R + 0.27, 0.04);
+        board.rotation.y = sx * 0.35;
+        group.add(board);
+      });
+      return group;
+    }
+
+    // 每個彎道沿外側整排設置（約每 13 m 一支），讓入彎時能一路看到箭頭。
+    // 數量多，最後把同一種零件合併成 InstancedMesh，減少繪製次數。
+    function buildChevronSigns(avoidPositions = []) {
+      const CURVATURE_THRESHOLD = 0.2;   // 彎心曲率門檻
+      const STEP = 4;                    // 同一彎內相鄰兩支的取樣點間距（約 13 m）
+      const MAX_PER_BEND = 7;
+      const heightAt = (x, z) => (terrainMeshHeightAt ? terrainMeshHeightAt(x, z) : getTerrainHeightAt(x, z));
+      const temp = new THREE.Group();    // 暫存，最後轉成 InstancedMesh
+      let lastHi = -Infinity;
+      let count = 0;
+
+      // 試著在取樣點 k 的外側立一支；成功回傳 true
+      const tryPlace = (k, outerSide) => {
+        if (k < 3 || k > NUM_SAMPLES - 3) return false;
+        if (inBend22Plaza(k, outerSide)) return false;
+        const s = roadSamples[k];
+        const onBarrier = !!parapetAt[outerSide][k];
+        // 有護欄：立在護欄背後（背面底部在 FACE_OFF+0.42），牌面高過護欄
+        const off = onBarrier ? ROAD_HALF_WIDTH + 0.35 + 0.42 + 0.3 : ROAD_HALF_WIDTH + 0.75;
+        const pos = s.pos.clone().addScaledVector(s.right, outerSide * off);
+        if (avoidPositions.some(p => Math.hypot(p.x - pos.x, p.z - pos.z) < 2.6)) return false;
+        // 上邊坡（路塹）太高會把整支牌埋進坡裡：略高就把柱底墊到坡面上，太高則放棄
+        const ground = heightAt(pos.x, pos.z);
+        if (ground > pos.y + 0.6) return false;
+        if (ground > pos.y) pos.y = ground - 0.05;
+        for (let j = 0; j <= NUM_SAMPLES; j += 4) {
+          if (Math.abs(k - j) < 30) continue;
+          const o = roadSamples[j].pos;
+          if (Math.abs(o.y - pos.y) < 5.5 && Math.hypot(o.x - pos.x, o.z - pos.z) < ROAD_HALF_WIDTH + 1.0) return false;
+        }
+        // 外側地面較低時柱子往下延伸接地（最多 4 m）
+        const drop = Math.min(4, Math.max(onBarrier ? 0.35 : 0.15, pos.y - ground + 0.1));
+        const sign = createChevronSignPair(drop);
+        sign.position.copy(pos);
+        const face = pos.clone().addScaledVector(s.right, -outerSide * 5);
+        sign.lookAt(face.x, pos.y, face.z);
+        temp.add(sign);
+        avoidPositions.push(pos);
+        count++;
+        return true;
+      };
+
+      for (let i = 16; i <= NUM_SAMPLES - 16; i++) {
+        if (i <= lastHi + 2) continue;
+        const c = roadSamples[i].curvature;
+        if (c < CURVATURE_THRESHOLD) continue;
+        if (c < roadSamples[i - 1].curvature || c < roadSamples[i - 2].curvature ||
+            c < roadSamples[i + 1].curvature || c < roadSamples[i + 2].curvature) continue;
+
+        const prevT = roadSamples[Math.max(0, i - 5)].flatTangent;
+        const nextT = roadSamples[Math.min(NUM_SAMPLES, i + 5)].flatTangent;
+        const outerSide = (prevT.x * nextT.z - prevT.z * nextT.x) > 0 ? -1 : 1;
+
+        // 彎道範圍：曲率維持在彎心 40% 以上的連續段（至少彎心前後各 4 點、最多各 18 點）
+        const keepC = Math.max(0.1, c * 0.4);
+        let lo = i, hi = i;
+        while (lo > i - 18 && lo > 3 && roadSamples[lo - 1].curvature >= keepC) lo--;
+        while (hi < i + 18 && hi < NUM_SAMPLES - 3 && roadSamples[hi + 1].curvature >= keepC) hi++;
+        lo = Math.min(lo, i - 4); hi = Math.max(hi, i + 4);
+
+        // 以彎心為中心向兩側等距排列
+        const n = Math.min(MAX_PER_BEND, Math.floor((hi - lo) / STEP) + 1);
+        const start = Math.round(i - ((n - 1) * STEP) / 2);
+        for (let m = 0; m < n; m++) {
+          const k = start + m * STEP;
+          // 撞到雕牌／反光鏡或其他限制時，前後挪一點再試
+          for (const d of [0, 1, -1]) if (tryPlace(k + d, outerSide)) break;
+        }
+        lastHi = Math.max(hi, start + (n - 1) * STEP);
+      }
+
+      // 合併：同一 geometry＋材質的零件轉成一個 InstancedMesh
+      temp.updateMatrixWorld(true);
+      const buckets = new Map();
+      temp.traverse(o => {
+        if (!o.isMesh) return;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        const key = o.geometry.uuid + '|' + mats.map(m => m.uuid).join(',');
+        if (!buckets.has(key)) buckets.set(key, { geo: o.geometry, mat: o.material, list: [] });
+        buckets.get(key).list.push(o.matrixWorld.clone());
+      });
+      buckets.forEach(({ geo, mat, list }) => {
+        const im = new THREE.InstancedMesh(geo, mat, list.length);
+        list.forEach((mx, k) => im.setMatrixAt(k, mx));
+        im.instanceMatrix.needsUpdate = true;
+        im.frustumCulled = false;          // r128 的 InstancedMesh 只用單一零件的包圍球做裁切，會誤裁
+        landmarkGroup.add(im);
+      });
+      return count;
     }
 
     buildAll36BendsAndMirrors();
@@ -2696,34 +3433,195 @@ function createConvexMirrorMesh() {
       buildHillsideVillage(23.5582, 120.5852, 12, 65); // 半路店聚落
       buildHillsideVillage(23.5626, 120.5944, 15, 68); // 群彎平路聚落
 
-      // C1. 第 22 彎「阿里山國家風景區牌坊」
-      const bm22 = bendMarkers[21];
-      if (bm22) {
-        const s22 = roadSamples[bm22.sampleIndex];
-        const arch22 = new THREE.Group();
-        [-1, 1].forEach(side => {
-          const col = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.32, 0.38, 5.2, 10),
-            new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.45 })
-          );
-          col.position.set(side * (ROAD_HALF_WIDTH + 0.45), 2.6, 0);
-          arch22.add(col);
+      // C1. 第 22 彎出彎後右手邊：「阿里山國家風景區」木牌觀景小廣場（依實景）
+      //     路旁石板鋪面 → 圓形混凝土平台 → 斜紋砌石底座上的黃色木牌（兩側木柱）＋旁邊砌石方柱 → 後方木棧觀景台與木欄杆
+      if (bend22Plaza) buildAlishanSignPlaza(bend22Plaza);
+      function buildAlishanSignPlaza(pz) {
+        const g22 = new THREE.Group();
+        const s = roadSamples[pz.exitIdx];
+        const T = s.flatTangent.clone();
+        const R = s.right.clone().multiplyScalar(pz.side);         // 往路外
+        const UP = new THREE.Vector3(0, 1, 0);
+        const W = (a, r, h) => s.pos.clone().addScaledVector(T, a).addScaledVector(R, r).addScaledVector(UP, h);
+        const yawFacing = dir => Math.atan2(dir.x, dir.z);         // 讓物件本地 +Z 朝向 dir
+        const yawRoad = yawFacing(R.clone().negate());             // 面向道路
+        const canvasTex = (w, h, draw, repeat) => {
+          const c = document.createElement('canvas'); c.width = w; c.height = h;
+          draw(c.getContext('2d'), w, h);
+          const t = new THREE.CanvasTexture(c); t.anisotropy = 8;
+          if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; }
+          return t;
+        };
+        const rnd = mulberry32(2222);
+
+        // ---- 材質 ----
+        const paverTex = canvasTex(256, 256, (g, w, h) => {        // 灰色長條石板（交錯拼）
+          g.fillStyle = '#55534d'; g.fillRect(0, 0, w, h);
+          const bw = 64, bh = 32;
+          for (let row = 0; row < h / bh; row++) {
+            for (let col = -1; col < w / bw + 1; col++) {
+              const x = col * bw + (row % 2) * bw / 2, y = row * bh, v = 80 + rnd() * 30;
+              g.fillStyle = `rgb(${v},${v - 2},${v - 8})`; g.fillRect(x + 2, y + 2, bw - 4, bh - 4);
+            }
+          }
+          for (let i = 0; i < 3000; i++) { const v = 80 + rnd() * 70; g.fillStyle = `rgba(${v},${v},${v - 6},0.35)`; g.fillRect(rnd() * w, rnd() * h, 2, 2); }
+        }, true);
+        const stoneTex = canvasTex(256, 256, (g, w, h) => {        // 斜紋砌石
+          g.fillStyle = '#4a4943'; g.fillRect(0, 0, w, h);
+          const step = 36;
+          for (let k = -h; k < w + h; k += step) {
+            for (let j = 0; j < h + step; j += step * 0.7) {
+              const v = 105 + rnd() * 55;
+              g.save(); g.translate(k + j * 0.9, j); g.rotate(-0.75 + (Math.floor(k / step) % 2) * 1.5);
+              g.fillStyle = `rgb(${v},${v - 2},${v - 10})`;
+              g.fillRect(-step * 0.45, -step * 0.18, step * 0.9, step * 0.36);
+              g.restore();
+            }
+          }
+          for (let i = 0; i < 2500; i++) { const v = 60 + rnd() * 60; g.fillStyle = `rgba(${v},${v + 6},${v - 10},0.35)`; g.fillRect(rnd() * w, rnd() * h, 2, 2); }
+        }, true);
+        const plankTex = canvasTex(256, 256, (g, w, h) => {        // 木棧板
+          for (let y = 0; y < h; y += 32) {
+            const v = rnd();
+            g.fillStyle = `rgb(${92 + v * 26},${66 + v * 18},${46 + v * 12})`; g.fillRect(0, y, w, 30);
+            g.fillStyle = '#2e2218'; g.fillRect(0, y + 30, w, 2);
+            for (let i = 0; i < 30; i++) { g.fillStyle = `rgba(40,28,18,${0.15 + rnd() * 0.2})`; g.fillRect(rnd() * w, y + rnd() * 30, 20 + rnd() * 60, 1); }
+          }
+        }, true);
+        const concreteMat = new THREE.MeshStandardMaterial({ color: 0x9a9890, roughness: 0.92 });
+        const concreteDarkMat = new THREE.MeshStandardMaterial({ color: 0x6f6d67, roughness: 0.95 });
+        const paverMat = new THREE.MeshStandardMaterial({ map: paverTex, roughness: 0.95 });
+        const stoneMat = new THREE.MeshStandardMaterial({ map: stoneTex, roughness: 0.95 });
+        const plankMat = new THREE.MeshStandardMaterial({ map: plankTex, roughness: 0.9 });
+        const woodMat = new THREE.MeshStandardMaterial({ color: 0x5b4030, roughness: 0.85 });
+        const woodDarkMat = new THREE.MeshStandardMaterial({ color: 0x3f2c20, roughness: 0.85 });
+
+        const addMesh = (geo, mat, pos, yaw = yawRoad, shadow = true) => {
+          const m = new THREE.Mesh(geo, mat);
+          m.position.copy(pos); m.rotation.y = yaw;
+          m.castShadow = shadow; m.receiveShadow = true;
+          g22.add(m); return m;
+        };
+
+        // ---- 1. 路旁石板鋪面（沿道路，兩端收窄）＋外緣混凝土路緣石 ----
+        {
+          const pos = [], uv = [], idx = [], cPos = [], cIdx = [];
+          const n = pz.i1 - pz.i0;
+          let acc = 0;
+          for (let k = 0; k <= n; k++) {
+            const si = roadSamples[pz.i0 + k];
+            if (k > 0) acc += si.pos.distanceTo(roadSamples[pz.i0 + k - 1].pos);
+            const t = k / n;
+            const width = 0.6 + 2.6 * Math.sin(Math.PI * t);      // 中段約 3.2 m
+            const Ri = si.right.clone().multiplyScalar(pz.side);
+            const p0 = si.pos.clone().addScaledVector(Ri, ROAD_HALF_WIDTH - 0.02).add(new THREE.Vector3(0, 0.035, 0));
+            const p1 = si.pos.clone().addScaledVector(Ri, ROAD_HALF_WIDTH + width).add(new THREE.Vector3(0, 0.035, 0));
+            pos.push(p0.x, p0.y, p0.z, p1.x, p1.y, p1.z);
+            uv.push(0, acc / 2.0, (width + 0.02) / 2.0, acc / 2.0);
+            // 路緣石：內側頂、外側頂、外側底
+            const c0 = p1.clone().add(new THREE.Vector3(0, 0.16, 0));
+            const c1 = p1.clone().addScaledVector(Ri, 0.2).add(new THREE.Vector3(0, 0.16, 0));
+            const c2 = p1.clone().addScaledVector(Ri, 0.2).add(new THREE.Vector3(0, -0.5, 0));
+            cPos.push(p1.x, p1.y, p1.z, c0.x, c0.y, c0.z, c1.x, c1.y, c1.z, c2.x, c2.y, c2.z);
+            if (k > 0) {
+              const a = (k - 1) * 2, b = k * 2;
+              idx.push(a, b, a + 1, a + 1, b, b + 1);
+              const ca = (k - 1) * 4, cb = k * 4;
+              for (let q = 0; q < 3; q++) cIdx.push(ca + q, cb + q, ca + q + 1, ca + q + 1, cb + q, cb + q + 1);
+            }
+          }
+          const pg = new THREE.BufferGeometry();
+          pg.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+          pg.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+          pg.setIndex(idx); pg.computeVertexNormals();
+          const paver = new THREE.Mesh(pg, paverMat); paver.material.side = THREE.DoubleSide; paver.receiveShadow = true; g22.add(paver);
+          const cg = new THREE.BufferGeometry();
+          cg.setAttribute('position', new THREE.Float32BufferAttribute(cPos, 3));
+          cg.setIndex(cIdx); cg.computeVertexNormals();
+          const curb = new THREE.Mesh(cg, concreteDarkMat); curb.material.side = THREE.DoubleSide; curb.receiveShadow = true; g22.add(curb);
+        }
+
+        // ---- 2. 圓形混凝土平台（外圈收邊、內圈深色圓） ----
+        const C = W(0, ROAD_HALF_WIDTH + 5.6, 0);
+        addMesh(new THREE.CylinderGeometry(3.5, 3.5, 1.9, 56), concreteDarkMat, C.clone().add(new THREE.Vector3(0, 0.23 - 0.95, 0)));  // 收邊（往下延伸蓋住地形落差）
+        addMesh(new THREE.CylinderGeometry(3.3, 3.3, 0.06, 56), concreteMat, C.clone().add(new THREE.Vector3(0, 0.25, 0)), yawRoad, false);
+        const inner = addMesh(new THREE.CircleGeometry(2.35, 48), concreteDarkMat, C.clone().add(new THREE.Vector3(0, 0.283, 0)), 0, false);
+        inner.rotation.x = -Math.PI / 2;
+
+        // ---- 3. 斜紋砌石底座＋砌石方柱 ----
+        const baseTop = 0.28 + 0.62;
+        const baseC = C.clone().addScaledVector(R, 0.9);
+        const signYaw = yawFacing(R.clone().negate().addScaledVector(T, -0.45).normalize());   // 面向道路、略朝來車
+        const local = (x, y, z) => {                              // 以木牌為準的本地座標（x 沿牌面、z 朝路）
+          const v = new THREE.Vector3(x, y, z).applyAxisAngle(UP, signYaw);
+          return baseC.clone().add(v);
+        };
+        addMesh(new THREE.BoxGeometry(3.3, 0.62, 0.7), stoneMat, local(0, 0.28 + 0.31, 0), signYaw);
+        addMesh(new THREE.BoxGeometry(1.0, 1.75, 0.95), stoneMat, local(2.05, 0.28 + 0.875, -0.05), signYaw);
+
+        // ---- 4. 黃色木牌（兩側木柱、深色木框） ----
+        const signTex = canvasTex(1024, 400, (g, w, h) => {
+          const grd = g.createLinearGradient(0, 0, 0, h);
+          grd.addColorStop(0, '#d6b44a'); grd.addColorStop(1, '#c49d36');
+          g.fillStyle = grd; g.fillRect(0, 0, w, h);
+          for (let i = 0; i < 1600; i++) { g.fillStyle = `rgba(120,90,30,${0.05 + rnd() * 0.08})`; g.fillRect(rnd() * w, rnd() * h, 30 + rnd() * 120, 1.5); }  // 木紋
+          // 頂部山形標誌
+          g.strokeStyle = '#4a3418'; g.lineWidth = 6; g.lineJoin = 'round';
+          g.beginPath(); g.moveTo(330, 92); g.lineTo(420, 46); g.lineTo(470, 74); g.lineTo(512, 34); g.lineTo(560, 72); g.lineTo(610, 50); g.lineTo(694, 92); g.stroke();
+          g.beginPath(); g.arc(512, 64, 12, 0, Math.PI * 2); g.stroke();
+          g.fillStyle = '#3a2812'; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.font = 'bold 120px "DFKai-SB", "BiauKai", "標楷體", "KaiTi", "Noto Serif TC", serif';
+          g.fillText('阿里山國家風景區', w / 2, 192);
+          g.font = 'bold 54px "Times New Roman", Georgia, serif';
+          g.fillText('ALISHAN NATIONAL SCENIC AREA', w / 2, 318);
         });
-        const topRoof = new THREE.Mesh(
-          new THREE.BoxGeometry((ROAD_HALF_WIDTH + 1.1) * 2, 0.65, 1.3),
-          new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.4 })
-        );
-        topRoof.position.y = 5.35;
-        arch22.add(topRoof);
+        const signMat = new THREE.MeshStandardMaterial({ map: signTex, roughness: 0.6 });
+        const BW = 2.45, BH = 0.96, boardY = baseTop + 0.08 + BH / 2;
+        addMesh(new THREE.BoxGeometry(BW + 0.12, BH + 0.12, 0.08), woodDarkMat, local(0, boardY, 0), signYaw);
+        addMesh(new THREE.PlaneGeometry(BW, BH), signMat, local(0, boardY, 0.042), signYaw, false);
+        [-1, 1].forEach(sd => {
+          const postH = BH + 0.55;
+          addMesh(new THREE.BoxGeometry(0.16, postH, 0.16), woodMat, local(sd * (BW / 2 + 0.14), baseTop + postH / 2, 0), signYaw);
+          addMesh(new THREE.ConeGeometry(0.12, 0.14, 4), woodDarkMat, local(sd * (BW / 2 + 0.14), baseTop + postH + 0.07, 0), signYaw + Math.PI / 4);
+        });
 
-        const board22 = createTextBoard('阿里山國家風景區', '第 22 彎 · 梅山太平門戶', '#7f1d1d', '#fde047');
-        board22.scale.set(2.3, 0.68, 1);
-        board22.position.set(0, 4.55, 0);
-        arch22.add(board22);
+        // ---- 5. 後方木棧觀景台＋木欄杆（面向山谷） ----
+        const DECK_R0 = ROAD_HALF_WIDTH + 8.4, DECK_R1 = ROAD_HALF_WIDTH + 11.6, DECK_A0 = -7.5, DECK_A1 = 6.5, DECK_Y = 0.32;
+        const deckC = W((DECK_A0 + DECK_A1) / 2, (DECK_R0 + DECK_R1) / 2, 0);
+        const deckLen = DECK_A1 - DECK_A0, deckDep = DECK_R1 - DECK_R0;
+        const deckYaw = yawFacing(T);                             // 本地 z 沿道路、x 往路外的反方向
+        const deck = addMesh(new THREE.BoxGeometry(deckDep, 0.08, deckLen), plankMat, deckC.clone().add(new THREE.Vector3(0, DECK_Y, 0)), deckYaw);
+        plankTex.repeat.set(deckDep / 2, deckLen / 2);
+        // 棧板下方：周邊封邊板＋支撐柱（地形低於棧板時看起來像架在坡上的觀景台）
+        [[0, deckDep / 2 - 0.03, deckLen, 0], [0, -deckDep / 2 + 0.03, deckLen, 0], [deckLen / 2 - 0.03, 0, deckDep, Math.PI / 2], [-deckLen / 2 + 0.03, 0, deckDep, Math.PI / 2]]
+          .forEach(([dz, dx, len, rot]) => {
+            const p = deckC.clone().addScaledVector(T, dz).addScaledVector(R, dx).add(new THREE.Vector3(0, DECK_Y - 0.17, 0));
+            addMesh(new THREE.BoxGeometry(0.06, 0.28, len), woodDarkMat, p, deckYaw + rot);
+          });
+        for (let a = DECK_A0 + 0.3; a <= DECK_A1 - 0.3 + 1e-6; a += (DECK_A1 - DECK_A0 - 0.6) / 6) {
+          [DECK_R0 + 0.3, DECK_R1 - 0.3].forEach(r => addMesh(new THREE.BoxGeometry(0.14, 3.0, 0.14), woodDarkMat, W(a, r, DECK_Y - 1.5), deckYaw));
+        }
+        deck.castShadow = false;
+        // 欄杆：外緣與兩端，立柱每 1.6 m，兩道橫木＋扶手
+        const railRun = (p0, p1) => {
+          const len = p0.distanceTo(p1), yaw = Math.atan2(p1.x - p0.x, p1.z - p0.z);
+          const n = Math.max(1, Math.round(len / 1.6));
+          for (let k = 0; k <= n; k++) {
+            const p = p0.clone().lerp(p1, k / n);
+            addMesh(new THREE.BoxGeometry(0.12, 1.05, 0.12), woodMat, p.clone().add(new THREE.Vector3(0, DECK_Y + 0.52, 0)), yaw);
+          }
+          const mid = p0.clone().lerp(p1, 0.5);
+          [0.45, 0.78].forEach(hh => addMesh(new THREE.BoxGeometry(0.05, 0.1, len), woodMat, mid.clone().add(new THREE.Vector3(0, DECK_Y + hh, 0)), yaw));
+          addMesh(new THREE.BoxGeometry(0.16, 0.06, len + 0.1), woodDarkMat, mid.clone().add(new THREE.Vector3(0, DECK_Y + 1.06, 0)), yaw);
+        };
+        const dA0R1 = W(DECK_A0, DECK_R1, 0), dA1R1 = W(DECK_A1, DECK_R1, 0), dA0R0 = W(DECK_A0, DECK_R0, 0), dA1R0 = W(DECK_A1, DECK_R0, 0);
+        railRun(dA0R1, dA1R1);
+        railRun(dA0R0, dA0R1);
+        railRun(dA1R0, dA1R1);
+        // 平台兩側的低矮木座椅
+        [DECK_A0 + 1.2, DECK_A1 - 1.2].forEach(a => addMesh(new THREE.BoxGeometry(0.45, 0.42, 2.4), plankMat, W(a, DECK_R0 + 0.6, DECK_Y + 0.21), deckYaw + Math.PI / 2));
 
-        arch22.position.copy(s22.pos);
-        arch22.lookAt(s22.pos.clone().add(s22.flatTangent));
-        landmarkGroup.add(arch22);
+        landmarkGroup.add(g22);
       }
 
       // C2. 第 28 彎「梅山觀景臺」木造懸挑觀景平台
@@ -2849,8 +3747,8 @@ function createConvexMirrorMesh() {
         // 石墩後方草坡上的「分叉多層次彎心古松」
         const pineGroup = new THREE.Group();
         const barkMat = new THREE.MeshStandardMaterial({ color: 0x451a03, roughness: 0.92 });
-        const pineLowerMat = new THREE.MeshStandardMaterial({ color: 0x365314, roughness: 0.88 });
-        const pineUpperMat = new THREE.MeshStandardMaterial({ color: 0x4d7c0f, roughness: 0.85 });
+        const pineLowerMat = new THREE.MeshStandardMaterial({ color: 0x2c4214, roughness: 0.9 });
+        const pineUpperMat = new THREE.MeshStandardMaterial({ color: 0x3a5718, roughness: 0.88 });
 
         const mainTrunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.17, 1.25, 7), barkMat);
         mainTrunk.position.set(0, 0.6, 0);
@@ -2911,11 +3809,105 @@ function createConvexMirrorMesh() {
         lampGroup.rotation.y = 0.35;
         islandGroup.add(lampGroup);
 
-        landmarkGroup.add(islandGroup);
+        // 早期版本的島尖擺設（古松、弧形路緣、水泥石墩、疊石、路燈）實際落在出彎車道上（離路中心僅 2.7～5.2 m），
+        // 已改由下方 D1b 依實景重建整座草坡島，這組不再加入場景
+        // landmarkGroup.add(islandGroup);
+
+        // D1b. 整座彎心草坡島（夾在入彎與出彎之間、往後延伸 30 多 m）：散落巨石、黃色與綠色矮灌木、幾棵細幹小樹、島緣水泥路緣
+        {
+          const ir = mulberry32(3666);
+          const islandProbe = (x, z) => {   // 回傳 {d: 離最近路段中心距離, inner: 是否在彎內側}
+            let best = Infinity, dot = 0;
+            for (let k = Math.max(0, idx36 - 20); k <= Math.min(NUM_SAMPLES, idx36 + 22); k++) {
+              const rs = roadSamples[k], d = Math.hypot(x - rs.pos.x, z - rs.pos.z);
+              if (d < best) { best = d; dot = (x - rs.pos.x) * rs.right.x * innerSide + (z - rs.pos.z) * rs.right.z * innerSide; }
+            }
+            return { d: best, inner: dot > 0 };
+          };
+          const nearOtherRoadGlobal = (x, z, minD) => {   // 任何路面點（包含別段路）在 minD 內
+            const gx = Math.floor(x / GRID_CELL), gz = Math.floor(z / GRID_CELL);
+            for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+              const b = roadSpatialGrid.get(`${gx + dx},${gz + dz}`); if (!b) continue;
+              for (let q = 0; q < b.length; q++) if (Math.hypot(x - b[q].x, z - b[q].z) < minD) return true;
+            }
+            return false;
+          };
+          // 畫面上實際看得到的地面：彎心細網格補塊（56 m 見方）內用精確高度，補塊外是 20 m 粗網格的表面
+          const patchC = s36.pos.clone().addScaledVector(s36InnerBisectorPre, 16);
+          const renderedGroundY = (x, z) => {
+            if (Math.abs(x - patchC.x) < 28 && Math.abs(z - patchC.z) < 28) return getTerrainHeightAt(x, z) - 0.02;
+            const m = terrainMeshHeightAt ? terrainMeshHeightAt(x, z) : -Infinity;
+            return isFinite(m) ? m : getTerrainHeightAt(x, z);
+          };
+          const pickSpot = (minD, maxD, maxApex) => {
+            for (let t = 0; t < 60; t++) {
+              const a = (ir() - 0.5) * 2.2, r = 4 + ir() * maxApex;
+              const dir = innerBisector.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), a);
+              const x = s36.pos.x + dir.x * r, z = s36.pos.z + dir.z * r;
+              const pr = islandProbe(x, z);
+              if (pr.inner && pr.d > minD && pr.d < maxD && !nearOtherRoadGlobal(x, z, ROAD_HALF_WIDTH + 1.2)) return new THREE.Vector3(x, renderedGroundY(x, z), z);
+            }
+            return null;
+          };
+          const rockMats = [0x57524a, 0x625c52, 0x4b4741].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.97, flatShading: true }));
+          for (let n = 0; n < 16; n++) {   // 巨石
+            const p = pickSpot(ROAD_HALF_WIDTH + 1.3, 18, 34); if (!p) continue;
+            const r = 0.45 + ir() * 0.9;
+            const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 0), rockMats[n % 3]);
+            rock.scale.set(1.15 + ir() * 0.35, 0.8 + ir() * 0.25, 1.0 + ir() * 0.3);
+            rock.rotation.set(ir() * 0.4, ir() * 6.28, ir() * 0.3);
+            rock.position.set(p.x, p.y + r * 0.25, p.z);
+            landmarkGroup.add(rock);
+          }
+          const yellowMat = new THREE.MeshStandardMaterial({ color: 0xb0aa30, roughness: 0.9 });
+          const greenBushMats = [0x3f6626, 0x4a7229, 0x355a20].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.92 }));
+          for (let n = 0; n < 22; n++) {   // 矮灌木（約三分之一是黃色的金露花／黃金榕）
+            const p = pickSpot(ROAD_HALF_WIDTH + 1.6, 20, 34); if (!p) continue;
+            const s = 0.5 + ir() * 0.6;
+            const bush = new THREE.Group();
+            for (let b = 0; b < 3; b++) {
+              const m = new THREE.Mesh(new THREE.DodecahedronGeometry(s * (0.7 + ir() * 0.4), 1), n % 3 === 0 ? yellowMat : greenBushMats[b % 3]);
+              m.position.set((ir() - 0.5) * s, s * (0.6 + ir() * 0.4), (ir() - 0.5) * s);
+              bush.add(m);
+            }
+            bush.position.copy(p);
+            landmarkGroup.add(bush);
+          }
+          const smallTrunk = new THREE.MeshStandardMaterial({ color: 0x5a4a3a, roughness: 0.95 });
+          const leafMats = [0x3d6324, 0x47702a, 0x34561f].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9 }));
+          for (let n = 0; n < 9; n++) {    // 細幹小樹（越往島尾越高）
+            const p = pickSpot(ROAD_HALF_WIDTH + 3.0, 22, 36); if (!p) continue;
+            const far = THREE.MathUtils.clamp(p.distanceTo(s36.pos) / 36, 0, 1);
+            const h = 2.6 + far * 3.5 + ir() * 1.2;
+            const tg = new THREE.Group();
+            const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.13, h * 0.75, 6), smallTrunk);
+            tr.position.y = h * 0.375; tr.rotation.z = (ir() - 0.5) * 0.15; tg.add(tr);
+            const cr = h * 0.19;
+            for (let c = 0; c < 5; c++) {
+              const m = new THREE.Mesh(new THREE.DodecahedronGeometry(cr * (0.55 + ir() * 0.35), 1), leafMats[(n + c) % 3]);
+              m.position.set((ir() - 0.5) * cr * 2.0, h * (0.7 + ir() * 0.25), (ir() - 0.5) * cr * 2.0);
+              m.scale.y = 0.75; tg.add(m);
+            }
+            tg.position.copy(p);
+            landmarkGroup.add(tg);
+          }
+          // 島緣水泥路緣：沿入彎與出彎兩側的內緣，急彎處往回折的點略過
+          const curbMat = new THREE.MeshStandardMaterial({ color: 0x8a8780, roughness: 0.9 });
+          const curbPts = [];
+          let lastC = null;
+          for (let k = -14; k <= 16; k++) {
+            const rs = roadSamples[THREE.MathUtils.clamp(idx36 + k, 0, NUM_SAMPLES)];
+            const c = rs.pos.clone().addScaledVector(rs.right, innerSide * (ROAD_HALF_WIDTH + 0.3));
+            if (lastC && (c.x - lastC.x) * rs.flatTangent.x + (c.z - lastC.z) * rs.flatTangent.z < 0.3) continue;
+            c.y = rs.pos.y + 0.1;
+            curbPts.push(c); lastC = c;
+          }
+          if (curbPts.length >= 4) landmarkGroup.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(curbPts), 160, 0.2, 6, false), curbMat));
+        }
 
         // D2. 繞過第 36 彎彎心至出彎外側的白底黑黃斜紋水泥護欄、雙連箭頭牌、旗桿與「雲海大飯店 Welcome」大型看板
         const barrierPts = [];
-        for (let bIdx = -3; bIdx <= 5; bIdx++) {
+        for (let bIdx = -3; bIdx <= 3; bIdx++) {   // 彎頂外側（之後接出彎的擋土牆）
           const bs = roadSamples[THREE.MathUtils.clamp(idx36 + bIdx, 0, NUM_SAMPLES)];
           const bp = bs.pos.clone().addScaledVector(bs.right, outerSide * (ROAD_HALF_WIDTH + 0.35));
           barrierPts.push(bp);
@@ -2943,397 +3935,678 @@ function createConvexMirrorMesh() {
           stripe.lookAt(p1.x, mid.y + 0.68, p1.z);
           landmarkGroup.add(stripe);
         }
-        // 看板、岩壁與雲海大飯店皆位於「轉過第 36 彎後」的出彎左側路緣與岩壁上方（實測 GPS 定位）
-        const postApexSample = roadSamples[Math.min(NUM_SAMPLES, idx36 + 5)];
-        const exitTangent = postApexSample.flatTangent;
-        const exitNorthNormal = postApexSample.right.clone().multiplyScalar(outerSide);
-        const signBasePos = postApexSample.pos.clone()
-          .addScaledVector(exitNorthNormal, ROAD_HALF_WIDTH + 1.45);
+        // D3～D4. 第 36 彎外側：沿彎道弧形的高擋土牆（牆腳掛廣告帆布）＋牆頂平台上的雲海大飯店建築群（依實景照重新設計）
+        //   入彎時正前方是一道弧形、頂緣圓角的混凝土擋土牆，牆面有水痕與青苔、牆頂垂下藤蔓；
+        //   牆頂平台上左邊是三層樓白牆深藍橫帶的舊館，右邊是四層樓灰白色、整排橫向帶狀窗的主樓，再右邊山坡上有一棟淺藍色小平房。
+        // 實景：彎頂外側是護欄＋山谷（不是牆），擋土牆在「轉過彎後」出彎長直道的左側，隔著彎心草坡島與彎頂相望
+        const W_FROM = 2, W_TO = 16;                                          // 擋土牆沿路範圍（取樣點，相對彎頂）
+        const sMid = roadSamples[Math.min(NUM_SAMPLES, idx36 + 9)];            // 擋土牆中段（建築定位基準）
+        const outerN = sMid.right.clone().multiplyScalar(outerSide);          // 出彎直道往山壁的方向
+        const WALL_OFF = ROAD_HALF_WIDTH + 1.8;
+        const PLATEAU_Y = sMid.pos.y + 5.5;                                    // 牆頂平台高度（約高出牆中段路面 5.5 m）
 
-        const hotelCanvas = document.createElement('canvas');
-        hotelCanvas.width = 512;
-        hotelCanvas.height = 320;
-        const hctx = hotelCanvas.getContext('2d');
-        const grad = hctx.createLinearGradient(0, 0, 0, 220);
-        grad.addColorStop(0, '#0284c7');
-        grad.addColorStop(1, '#bae6fd');
-        hctx.fillStyle = grad;
-        hctx.fillRect(0, 0, 512, 320);
-        hctx.fillStyle = '#f8fafc';
-        hctx.fillRect(0, 220, 512, 100);
-        hctx.strokeStyle = '#ffffff';
-        hctx.lineWidth = 10;
-        hctx.strokeRect(5, 5, 502, 310);
+        // --- 擋土牆貼圖：灰褐混凝土、雨水黑痕、青苔、頂部垂藤 ---
+        const rwc = document.createElement('canvas'); rwc.width = 512; rwc.height = 256;
+        const rwg = rwc.getContext('2d'), rwr = mulberry32(3636);
+        rwg.fillStyle = '#857d6e'; rwg.fillRect(0, 0, 512, 256);
+        for (let k = 0; k < 9000; k++) { const v = 100 + rwr() * 50; rwg.fillStyle = `rgba(${v + 8},${v},${v - 12},0.4)`; rwg.fillRect(rwr() * 512, rwr() * 256, 1 + rwr() * 3, 1 + rwr() * 3); }
+        for (let k = 0; k < 60; k++) {
+          const x = rwr() * 512, w = 3 + rwr() * 14, len = 60 + rwr() * 180;
+          const gr = rwg.createLinearGradient(0, 0, 0, len);
+          gr.addColorStop(0, 'rgba(48,42,32,0.55)'); gr.addColorStop(1, 'rgba(48,42,32,0)');
+          rwg.fillStyle = gr; rwg.fillRect(x, 0, w, len);
+        }
+        for (let k = 0; k < 90; k++) {   // 牆腳與水痕處的青苔
+          rwg.fillStyle = `rgba(${60 + rwr() * 25},${80 + rwr() * 30},${38},${0.25 + rwr() * 0.3})`;
+          rwg.beginPath(); rwg.ellipse(rwr() * 512, 170 + rwr() * 86, 8 + rwr() * 24, 4 + rwr() * 10, 0, 0, 6.283); rwg.fill();
+        }
+        // 牆頂垂下的藤蔓：成叢、寬窄長短不一，頂緣較密、往下越稀疏（不要一條條等距的簾子）
+        for (let k = 0; k < 7; k++) {
+          const cx = rwr() * 512, cw = 30 + rwr() * 110, clen = 30 + rwr() * 150;
+          for (let b = 0; b < cw * clen / 14; b++) {
+            const dx = (rwr() - 0.5) * cw, edge = 1 - Math.abs(dx) / (cw / 2);   // 叢的中間垂得較長
+            const y = Math.pow(rwr(), 1.8) * clen * (0.35 + 0.65 * edge);
+            rwg.fillStyle = `hsl(${88 + rwr() * 32},${32 + rwr() * 22}%,${14 + rwr() * 14}%)`;
+            for (const ox of [-512, 0, 512]) { rwg.beginPath(); rwg.arc(cx + dx + ox, y, 2 + rwr() * 5, 0, 6.283); rwg.fill(); }
+          }
+        }
+        for (let k = 0; k < 9; k++) {   // 幾條細長單獨垂下的藤
+          const x = rwr() * 512, len = 60 + rwr() * 140;
+          rwg.strokeStyle = `hsl(${95 + rwr() * 20},35%,${18 + rwr() * 10}%)`; rwg.lineWidth = 2;
+          rwg.beginPath(); rwg.moveTo(x, 0); rwg.quadraticCurveTo(x + (rwr() - 0.5) * 20, len / 2, x + (rwr() - 0.5) * 12, len); rwg.stroke();
+        }
+        const rwTex = new THREE.CanvasTexture(rwc); rwTex.wrapS = THREE.RepeatWrapping; rwTex.anisotropy = 8;
+        const rwMat = new THREE.MeshStandardMaterial({ map: rwTex, roughness: 0.95, side: THREE.DoubleSide });
+        const copingMat = new THREE.MeshStandardMaterial({ color: 0x8f887a, roughness: 0.9 });
+        const plateauMat = new THREE.MeshStandardMaterial({ color: 0x5f6a45, roughness: 1.0, side: THREE.DoubleSide });
 
-        hctx.fillStyle = '#0c4a6e';
-        hctx.font = '900 44px "Noto Sans TC", sans-serif';
-        hctx.fillText('雲海大飯店', 34, 72);
-        hctx.fillStyle = '#dc2626';
-        hctx.font = '900 28px Inter, sans-serif';
-        hctx.fillText('Welcome', 36, 114);
-
-        hctx.fillStyle = '#e2e8f0';
-        hctx.fillRect(305, 55, 175, 145);
-        hctx.fillStyle = '#1d4ed8';
-        for (let col = 0; col < 5; col++) hctx.fillRect(315 + col * 36, 65, 10, 130);
-
-        hctx.fillStyle = '#dc2626';
-        hctx.fillRect(24, 236, 170, 56);
-        hctx.fillStyle = '#ffffff';
-        hctx.font = 'bold 20px sans-serif';
-        hctx.fillText('TEL: 2571673', 34, 272);
-        hctx.fillStyle = '#1e293b';
-        hctx.font = 'bold 21px "Noto Sans TC", sans-serif';
-        hctx.fillText('渡假 · 會議 · 山產部 · 聚餐 · 住宿', 208, 268);
-
-        const hotelBoardTex = new THREE.CanvasTexture(hotelCanvas);
-        const hotelBoardGroup = new THREE.Group();
-        const boardMesh = new THREE.Mesh(
-          new THREE.BoxGeometry(4.8, 3.0, 0.14),
-          new THREE.MeshStandardMaterial({ map: hotelBoardTex, roughness: 0.35 })
-        );
-        boardMesh.position.y = 2.75;
-        hotelBoardGroup.add(boardMesh);
-        [-1.9, 0, 1.9].forEach(lx => {
-          const leg = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.055, 0.055, 2.1, 6),
-            new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.7 })
-          );
-          leg.position.set(lx, 1.05, 0);
-          hotelBoardGroup.add(leg);
+        // --- 擋土牆本體（沿路弧形帶狀網格）＋牆頂平台（平的 24 m，之後 14 m 斜坡接回地形） ---
+        const PLAT_FLAT = 34, PLAT_FAR = 48;
+        const wallPos = [], wallUv = [], wallIdx = [], platPos = [], platIdx = [];
+        const copingPts = [], endCaps = [], wallProf = [];   // wallProf：每個取樣點的牆頂位置、往山壁方向、牆頂高、平台尾端高（給平台上的物件算地面高度）
+        let wallAlong = 0, prevWall = null;
+        for (let k = W_FROM; k <= W_TO; k++) {
+          const s = roadSamples[THREE.MathUtils.clamp(idx36 + k, 0, NUM_SAMPLES)];
+          const n = s.right.clone().multiplyScalar(outerSide);
+          const p = s.pos.clone().addScaledVector(n, WALL_OFF);
+          if (prevWall) wallAlong += p.distanceTo(prevWall);
+          prevWall = p;
+          // 實景：靠彎頂那端牆較矮（約 3.8 m），往出彎上坡方向越來越高（約 6.5 m）
+          const top = s.pos.y + THREE.MathUtils.lerp(3.8, 6.5, (k - W_FROM) / (W_TO - W_FROM));
+          wallPos.push(p.x, s.pos.y - 0.4, p.z, p.x, top, p.z);
+          // v=1 對齊牆頂（藤蔓從牆頂垂下），貼圖沿牆每 14 m 重複
+          const wh = top - s.pos.y + 0.4;
+          wallUv.push(wallAlong / 14, 1 - wh / 10, wallAlong / 14, 1);
+          const mid = p.clone().addScaledVector(n, PLAT_FLAT), far = p.clone().addScaledVector(n, PLAT_FAR);
+          const farY = getTerrainHeightAt(far.x, far.z) - 0.5;
+          platPos.push(p.x, top, p.z, mid.x, top, mid.z, far.x, farY, far.z);
+          copingPts.push(new THREE.Vector3(p.x, top, p.z).addScaledVector(n, 0.15));
+          if (k === W_FROM || k === W_TO) endCaps.push({ p, n, top, roadY: s.pos.y, farY });
+          wallProf.push({ p, n, top, farY });
+          const b = (k - W_FROM) * 2, c = (k - W_FROM) * 3;
+          if (k > W_FROM) {
+            wallIdx.push(b - 2, b, b - 1, b - 1, b, b + 1);
+            platIdx.push(c - 3, c - 2, c, c - 2, c + 1, c, c - 2, c - 1, c + 1, c - 1, c + 2, c + 1);
+          }
+        }
+        // 平台兩端的側面封板（避免從側面看到平台底下是空的）
+        endCaps.forEach(ec => {
+          const pts = [], ids = [];
+          const steps = [[0, ec.top], [PLAT_FLAT, ec.top], [PLAT_FAR, ec.farY]];
+          steps.forEach(([d, y], si) => {
+            const q = ec.p.clone().addScaledVector(ec.n, d);
+            const gy = Math.min(getTerrainHeightAt(q.x, q.z), ec.roadY) - 0.5;
+            pts.push(q.x, y, q.z, q.x, Math.min(gy, y), q.z);
+            if (si > 0) { const b = si * 2; ids.push(b - 2, b, b - 1, b - 1, b, b + 1); }
+          });
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+          g.setIndex(ids); g.computeVertexNormals();
+          landmarkGroup.add(new THREE.Mesh(g, rwMat));
         });
-        hotelBoardGroup.position.copy(signBasePos);
-        const apexLook = signBasePos.clone()
-          .addScaledVector(postApexSample.flatTangent, -18.0)
-          .addScaledVector(postApexSample.right, innerSide * 3.2);
-        apexLook.y = signBasePos.y;
-        hotelBoardGroup.lookAt(apexLook);
-        landmarkGroup.add(hotelBoardGroup);
+        const rwGeo = new THREE.BufferGeometry();
+        rwGeo.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+        rwGeo.setAttribute('uv', new THREE.Float32BufferAttribute(wallUv, 2));
+        rwGeo.setIndex(wallIdx); rwGeo.computeVertexNormals();
+        const rwMesh = new THREE.Mesh(rwGeo, rwMat); rwMesh.receiveShadow = true;
+        landmarkGroup.add(rwMesh);
+        const platGeo = new THREE.BufferGeometry();
+        platGeo.setAttribute('position', new THREE.Float32BufferAttribute(platPos, 3));
+        platGeo.setIndex(platIdx); platGeo.computeVertexNormals();
+        landmarkGroup.add(new THREE.Mesh(platGeo, plateauMat));
+        // 圓角牆頂壓頂
+        const copingCurve = new THREE.CatmullRomCurve3(copingPts);
+        landmarkGroup.add(new THREE.Mesh(new THREE.TubeGeometry(copingCurve, 60, 0.32, 8, false), copingMat));
+        // 牆頂一排矮灌木（垂藤從這裡長出來）
+        const wallShrubMat = new THREE.MeshStandardMaterial({ color: 0x3f5a26, roughness: 0.95 });
+        const wallShrubMat2 = new THREE.MeshStandardMaterial({ color: 0x4d6b2c, roughness: 0.95 });
+        for (let t = 0.02; t < 0.98; t += 0.035) {
+          if (rwr() < 0.3) continue;
+          const cp = copingCurve.getPoint(t);
+          const s = roadSamples[THREE.MathUtils.clamp(idx36 + Math.round(W_FROM + t * (W_TO - W_FROM)), 0, NUM_SAMPLES)];
+          const n = s.right.clone().multiplyScalar(outerSide);
+          const bush = new THREE.Mesh(new THREE.DodecahedronGeometry(0.9 + rwr() * 0.9, 1), rwr() < 0.5 ? wallShrubMat : wallShrubMat2);
+          bush.position.copy(cp).addScaledVector(n, 0.8 + rwr() * 1.5); bush.position.y += 0.4;
+          bush.scale.set(1.3, 0.75 + rwr() * 0.4, 1.1);
+          landmarkGroup.add(bush);
+        }
 
-        // 看板前方（靠近彎心處）黑黃箭頭牌與紫色旗幟
-        const preSignPos = signBasePos.clone()
-          .addScaledVector(postApexSample.flatTangent, -4.2)
-          .addScaledVector(postApexSample.right, innerSide * 0.35);
-        const chevronPole = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.05, 0.05, 2.5, 6),
-          new THREE.MeshStandardMaterial({ color: 0x94a3b8 })
-        );
-        chevronPole.position.copy(preSignPos);
-        chevronPole.position.y += 1.25;
+        // --- 牆腳的廣告帆布（紅、粉紅、白）與小指示牌 ---
+        const makeBanner = (w, h, draw) => {
+          const c = document.createElement('canvas'); c.width = Math.round(w * 100); c.height = Math.round(h * 100);
+          const g = c.getContext('2d'); draw(g, c.width, c.height);
+          const tex = new THREE.CanvasTexture(c); tex.anisotropy = 4;
+          return new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, side: THREE.DoubleSide }));
+        };
+        // 依實景（由彎頂往出彎方向）：彩色小海報 → 褪色白帆布 → 粉紅「頂尖」→ 紅色「手工花生糖」（下方白色長條、藍色小牌）
+        const banners = [
+          { k: 4.0, w: 1.0, h: 1.6, y: 1.5, draw: (g, W, H) => {
+            g.fillStyle = '#f1e7c8'; g.fillRect(0, 0, W, H);
+            const cols = ['#d9583b', '#3b7dd9', '#e3b23c', '#4a9a5b'];
+            for (let r = 0; r < 4; r++) { g.fillStyle = cols[r]; g.fillRect(8, 12 + r * (H - 20) / 4, W - 16, (H - 20) / 4 - 8); }
+            g.fillStyle = '#fff'; g.font = `bold ${W * 0.16}px "Noto Sans TC", sans-serif`; g.textAlign = 'center';
+            g.fillText('梅山', W / 2, 12 + (H - 20) / 8 + 6); g.fillText('名產', W / 2, 12 + (H - 20) * 3 / 8 + 6);
+          } },
+          { k: 5.0, w: 3.6, h: 1.8, y: 1.45, draw: (g, W, H) => {
+            g.fillStyle = '#ebe9e2'; g.fillRect(0, 0, W, H);
+            const gr = g.createLinearGradient(0, 0, 0, H); gr.addColorStop(0, 'rgba(120,115,100,0.05)'); gr.addColorStop(1, 'rgba(120,115,100,0.3)');
+            g.fillStyle = gr; g.fillRect(0, 0, W, H);   // 日曬雨淋、字都褪光的舊帆布
+            g.fillStyle = 'rgba(150,140,130,0.25)'; g.font = `900 ${H * 0.2}px "Noto Sans TC", sans-serif`; g.textAlign = 'center';
+            g.fillText('雲海大飯店', W / 2, H * 0.45);
+          } },
+          { k: 6.6, w: 3.8, h: 1.9, y: 1.5, draw: (g, W, H) => {
+            g.fillStyle = '#e4507e'; g.fillRect(0, 0, W, H);
+            g.fillStyle = '#fff1f5'; g.fillRect(W * 0.62, H * 0.12, W * 0.32, H * 0.76);
+            g.fillStyle = '#7a3b52'; for (let r = 0; r < 5; r++) g.fillRect(W * 0.65, H * (0.2 + r * 0.13), W * 0.26, H * 0.05);
+            g.fillStyle = '#fff'; g.font = `900 ${H * 0.32}px "Noto Sans TC", sans-serif`; g.textAlign = 'center';
+            g.fillText('頂尖', W * 0.31, H * 0.42);
+            g.fillStyle = '#ffe36b'; g.font = `bold ${H * 0.13}px "Noto Sans TC", sans-serif`; g.fillText('茶葉 · 咖啡 · 伴手禮', W * 0.31, H * 0.66);
+            g.fillStyle = '#fff'; g.font = `bold ${H * 0.1}px sans-serif`; g.fillText('05-2571234', W * 0.31, H * 0.84);
+          } },
+          { k: 8.3, w: 4.4, h: 2.1, y: 1.6, draw: (g, W, H) => {
+            g.fillStyle = '#d63a2c'; g.fillRect(0, 0, W, H);
+            g.fillStyle = '#ffd83a'; g.fillRect(0, 0, W, H * 0.16);
+            g.fillStyle = '#b0261c'; g.font = `bold ${H * 0.11}px "Noto Sans TC", sans-serif`; g.textAlign = 'left'; g.fillText('梅山 · 太平 · 大人氣', W * 0.04, H * 0.12);
+            g.fillStyle = '#fff'; g.font = `900 ${H * 0.3}px "Noto Sans TC", sans-serif`; g.fillText('手工花生糖', W * 0.04, H * 0.5);
+            g.fillStyle = '#ffe9a8'; g.font = `italic bold ${H * 0.12}px sans-serif`; g.fillText('Handmade Peanut Candy', W * 0.04, H * 0.68);
+            g.fillStyle = '#fff'; g.beginPath();   // 白色箭頭
+            g.moveTo(W * 0.72, H * 0.74); g.lineTo(W * 0.88, H * 0.74); g.lineTo(W * 0.88, H * 0.68); g.lineTo(W * 0.96, H * 0.8); g.lineTo(W * 0.88, H * 0.92); g.lineTo(W * 0.88, H * 0.86); g.lineTo(W * 0.72, H * 0.86); g.closePath(); g.fill();
+            g.fillStyle = '#2e8b3e'; g.beginPath(); g.arc(W * 0.07, H * 0.84, H * 0.07, 0, 6.283); g.fill();
+            g.fillStyle = '#fff'; g.font = `bold ${H * 0.08}px "Noto Sans TC", sans-serif`; g.fillText('門市 300m', W * 0.13, H * 0.87);
+          } },
+          { k: 8.3, w: 4.0, h: 0.45, y: 0.3, draw: (g, W, H) => {
+            g.fillStyle = '#f5f3ec'; g.fillRect(0, 0, W, H);
+            g.fillStyle = '#c0392b'; g.font = `bold ${H * 0.5}px "Noto Sans TC", sans-serif`; g.textAlign = 'center'; g.fillText('前方 雲海大飯店 · 住宿 餐廳', W / 2, H * 0.68);
+          } },
+          { k: 6.4, w: 1.6, h: 0.5, y: 0.3, draw: (g, W, H) => {
+            g.fillStyle = '#2f7fd0'; g.fillRect(0, 0, W, H);
+            g.fillStyle = '#fff'; g.font = `bold ${H * 0.5}px "Noto Sans TC", sans-serif`; g.textAlign = 'center'; g.fillText('雲海大飯店 →', W / 2, H * 0.68);
+          } }
+        ];
+        const lerpSample = (kf) => {
+          const i0 = Math.floor(kf), t = kf - i0;
+          const a = roadSamples[THREE.MathUtils.clamp(idx36 + i0, 0, NUM_SAMPLES)], b = roadSamples[THREE.MathUtils.clamp(idx36 + i0 + 1, 0, NUM_SAMPLES)];
+          return { pos: a.pos.clone().lerp(b.pos, t), n: a.right.clone().lerp(b.right, t).normalize().multiplyScalar(outerSide) };
+        };
+        banners.forEach(bn => {
+          const m = makeBanner(bn.w, bn.h, bn.draw);
+          const ls = lerpSample(bn.k);
+          m.position.copy(ls.pos).addScaledVector(ls.n, WALL_OFF - 0.06);
+          m.position.y = ls.pos.y + bn.y;
+          m.lookAt(m.position.clone().addScaledVector(ls.n, -1));
+          landmarkGroup.add(m);
+        });
+
+        // 入彎左側黑黃箭頭牌（靠近外側護欄起點）
+        const chevSample = lerpSample(0.5);   // 彎頂外側護欄尾端
+        const chevPos = chevSample.pos.clone().addScaledVector(chevSample.n, ROAD_HALF_WIDTH + 0.9);
+        const chevronPole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.5, 6), new THREE.MeshStandardMaterial({ color: 0x94a3b8 }));
+        chevronPole.position.copy(chevPos); chevronPole.position.y += 1.25;
         landmarkGroup.add(chevronPole);
-
-        const chevronBox = new THREE.Mesh(
-          new THREE.BoxGeometry(1.05, 0.85, 0.1),
-          new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 })
-        );
-        chevronBox.position.copy(preSignPos);
-        chevronBox.position.y += 2.0;
-        chevronBox.lookAt(apexLook);
+        const chevronBox = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.75, 0.08), new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 }));
+        chevronBox.position.copy(chevPos); chevronBox.position.y += 2.1;
+        chevronBox.lookAt(roadSamples[Math.max(0, idx36 - 20)].pos.x, chevronBox.position.y, roadSamples[Math.max(0, idx36 - 20)].pos.z);
         landmarkGroup.add(chevronBox);
 
-        const flagPole = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.03, 0.04, 3.8, 6),
-          new THREE.MeshStandardMaterial({ color: 0xe2e8f0 })
-        );
-        flagPole.position.copy(preSignPos).addScaledVector(exitTangent, 0.8);
-        flagPole.position.y += 1.9;
-        landmarkGroup.add(flagPole);
-
-        const purpleFlag = new THREE.Mesh(
-          new THREE.BoxGeometry(0.65, 0.42, 0.04),
-          new THREE.MeshStandardMaterial({ color: 0x9333ea, roughness: 0.6 })
-        );
-        purpleFlag.position.copy(flagPole.position).add(new THREE.Vector3(0, 1.55, 0)).addScaledVector(exitTangent, 0.32);
-        purpleFlag.lookAt(apexLook.x, purpleFlag.position.y, apexLook.z);
-        landmarkGroup.add(purpleFlag);
-
-        // D3. 緊貼看板後方至出彎左側的陡峭岩壁駁坎（支撐雲海大飯店主樓）
-        const cliffSpanLen = yunhaiFrontPos.distanceTo(yunhaiWingEndPos) + 18.0;
-        const cliffMid = new THREE.Vector3().addVectors(yunhaiFrontPos, yunhaiWingEndPos).multiplyScalar(0.5);
-        const cliffEmbankment = new THREE.Mesh(
-          new THREE.BoxGeometry(cliffSpanLen, 10.6, 15.0),
-          new THREE.MeshStandardMaterial({ color: 0x44403c, roughness: 0.96 })
-        );
-        cliffEmbankment.position.copy(cliffMid).addScaledVector(exitNorthNormal, -3.5);
-        cliffEmbankment.position.y = yunhaiRidgeMidY - 5.3;
-        const exitYaw = Math.atan2(exitTangent.x, exitTangent.z);
-        cliffEmbankment.rotation.y = exitYaw + Math.PI / 2;
-        landmarkGroup.add(cliffEmbankment);
-
-        // 岩壁腳白色帆布頂棚小鐵架（緊貼看板右側、岩壁腳邊）
-        const canopySample = roadSamples[Math.min(NUM_SAMPLES, idx36 + 8)];
-        const canopyPos = canopySample.pos.clone()
-          .addScaledVector(canopySample.right, outerSide * (ROAD_HALF_WIDTH + 1.45));
-        const canopyGroup = new THREE.Group();
-        const canopyTop = new THREE.Mesh(
-          new THREE.BoxGeometry(2.6, 0.35, 1.2),
-          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.5 })
-        );
-        canopyTop.position.y = 2.25;
-        canopyGroup.add(canopyTop);
-        [-1.2, 1.2].forEach(cx => {
-          [-0.5, 0.5].forEach(cz => {
-            const leg = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.03, 0.03, 2.2, 5),
-              new THREE.MeshStandardMaterial({ color: 0x94a3b8 })
-            );
-            leg.position.set(cx, 1.1, cz);
-            canopyGroup.add(leg);
+        // --- 建築立面貼圖產生器 ---
+        // style 'navy'：白牆、每層深藍色陽台橫帶與深色窗；'grey'：灰白牆、整排橫向帶狀窗與白色陽台欄杆；'cottage'：淺藍牆、白框窗
+        const makeFacade = (style, floors, bays, seed) => {
+          const W = 64 * bays, H = 96 * floors, c = document.createElement('canvas'); c.width = W; c.height = H;
+          const g = c.getContext('2d'), r = mulberry32(seed);
+          const fh = H / floors;
+          g.fillStyle = style === 'navy' ? '#e6e3da' : style === 'grey' ? '#cfd0cb' : '#9cc3dc'; g.fillRect(0, 0, W, H);
+          for (let k = 0; k < W * H / 40; k++) { const v = r() * 30 - 15; g.fillStyle = `rgba(${100 + v},${100 + v},${95 + v},0.08)`; g.fillRect(r() * W, r() * H, 2, 2); }
+          for (let f = 0; f < floors; f++) {
+            const y0 = H - (f + 1) * fh;
+            if (style === 'navy') {
+              for (let b = 0; b < bays; b++) {                                     // 窗（深色玻璃＋鋁框）
+                g.fillStyle = '#2b3440'; g.fillRect(b * 64 + 10, y0 + fh * 0.18, 44, fh * 0.5);
+                g.fillStyle = '#8a95a3'; g.fillRect(b * 64 + 31, y0 + fh * 0.18, 2, fh * 0.5);
+                if (r() < 0.35) { g.fillStyle = 'rgba(220,225,230,0.55)'; g.fillRect(b * 64 + 12, y0 + fh * 0.2, 18, fh * 0.46); }   // 窗簾
+              }
+              g.fillStyle = '#2f4a7a'; g.fillRect(0, y0 + fh * 0.72, W, fh * 0.2);    // 深藍陽台橫帶
+              g.fillStyle = '#4a6797'; g.fillRect(0, y0 + fh * 0.72, W, fh * 0.04);
+            } else if (style === 'grey') {
+              g.fillStyle = '#39414b'; g.fillRect(0, y0 + fh * 0.2, W, fh * 0.46);      // 帶狀窗
+              for (let b = 0; b <= bays * 2; b++) { g.fillStyle = '#9aa1a8'; g.fillRect(b * 32, y0 + fh * 0.2, 3, fh * 0.46); }
+              for (let b = 0; b < bays * 2; b++) if (r() < 0.3) { g.fillStyle = 'rgba(235,235,225,0.5)'; g.fillRect(b * 32 + 4, y0 + fh * 0.22, 26, fh * 0.42); }
+              g.fillStyle = '#f2f2ee'; g.fillRect(0, y0 + fh * 0.7, W, fh * 0.06);      // 陽台欄杆扶手
+              for (let x = 0; x < W; x += 6) { g.fillStyle = '#e3e3dd'; g.fillRect(x, y0 + fh * 0.76, 2, fh * 0.18); }
+              g.fillStyle = '#b7b8b2'; g.fillRect(0, y0 + fh * 0.94, W, fh * 0.06);     // 樓板
+            } else {
+              for (let b = 0; b < bays; b++) {
+                g.fillStyle = '#ffffff'; g.fillRect(b * 64 + 12, y0 + fh * 0.25, 40, fh * 0.42);
+                g.fillStyle = '#34495e'; g.fillRect(b * 64 + 16, y0 + fh * 0.29, 32, fh * 0.34);
+              }
+            }
+            // 雨水污漬
+            for (let k = 0; k < bays; k++) {
+              const x = r() * W, gr = g.createLinearGradient(0, y0 + fh * 0.92, 0, y0 + fh * 1.4);
+              gr.addColorStop(0, 'rgba(70,70,60,0.22)'); gr.addColorStop(1, 'rgba(70,70,60,0)');
+              g.fillStyle = gr; g.fillRect(x, y0 + fh * 0.92, 6 + r() * 14, fh * 0.5);
+            }
+          }
+          const tex = new THREE.CanvasTexture(c); tex.anisotropy = 8; return tex;
+        };
+        const roofMat = new THREE.MeshStandardMaterial({ color: 0x8d8f8a, roughness: 0.9 });
+        const makeBuilding = (style, w, d, floors, fh, seed) => {
+          const grp = new THREE.Group();
+          const front = new THREE.MeshStandardMaterial({ map: makeFacade(style, floors, Math.max(2, Math.round(w / 3.4)), seed), roughness: 0.8 });
+          const side = new THREE.MeshStandardMaterial({ map: makeFacade(style, floors, Math.max(2, Math.round(d / 3.4)), seed + 7), roughness: 0.8 });
+          const plinthH = 4;   // 往下多埋 4 m，平台或地形不平時不會浮空
+          const body = new THREE.Mesh(new THREE.BoxGeometry(w, floors * fh, d), [side, side, roofMat, roofMat, front, front]);
+          body.position.y = floors * fh / 2;
+          grp.add(body);
+          const plinth = new THREE.Mesh(new THREE.BoxGeometry(w - 0.2, plinthH, d - 0.2), new THREE.MeshStandardMaterial({ color: 0x77736a, roughness: 0.95 }));
+          plinth.position.y = -plinthH / 2;
+          grp.add(plinth);
+          // 屋頂女兒牆
+          const parapetMat = new THREE.MeshStandardMaterial({ color: style === 'navy' ? 0xdedbd2 : 0xc8c9c3, roughness: 0.85 });
+          [[0, d / 2, w, 0.2], [0, -d / 2, w, 0.2], [w / 2, 0, 0.2, d], [-w / 2, 0, 0.2, d]].forEach(([x, z, sx, sz]) => {
+            const pp = new THREE.Mesh(new THREE.BoxGeometry(sx, 0.9, sz), parapetMat);
+            pp.position.set(x, floors * fh + 0.45, z); grp.add(pp);
           });
+          return grp;
+        };
+        // 平台上某點實際看得到的地面高度：牆頂平台面（靠彎頂那端較低、往上坡較高，後段斜坡接回地形）與地形網格取較高者
+        const nearestWall = (x, z) => {
+          let best = Infinity, wp = null, wi = 0;
+          wallProf.forEach((w, i) => { const d = Math.hypot(x - w.p.x, z - w.p.z); if (d < best) { best = d; wp = w; wi = i; } });
+          return { wp, wi };
+        };
+        // 是否超出平台兩端（擋土牆頭尾之外沒有平台，外面就是出彎的路）；margin：物件半徑
+        const outsidePlateau = (x, z, margin = 0) => {
+          const { wp, wi } = nearestWall(x, z);
+          if (wi !== 0 && wi !== wallProf.length - 1) return false;
+          const nb = wallProf[wi === 0 ? 1 : wi - 1];
+          const ox = wp.p.x - nb.p.x, oz = wp.p.z - nb.p.z, ol = Math.hypot(ox, oz) || 1;
+          return ((x - wp.p.x) * ox + (z - wp.p.z) * oz) / ol > -margin;
+        };
+        const groundAtPlateau = (x, z) => {
+          const { wp } = nearestWall(x, z);
+          const terr = terrainMeshHeightAt ? terrainMeshHeightAt(x, z) : getTerrainHeightAt(x, z);
+          const along = (x - wp.p.x) * wp.n.x + (z - wp.p.z) * wp.n.z;
+          const platY = along <= PLAT_FLAT ? wp.top : THREE.MathUtils.lerp(wp.top, wp.farY, Math.min(1, (along - PLAT_FLAT) / (PLAT_FAR - PLAT_FLAT)));
+          return Math.max(platY, isFinite(terr) ? terr : -Infinity);
+        };
+        const placeOnPlateau = (grp, rOff, fOff, extraY = 0, skipMargin = null) => {
+          // rOff：沿彎頂切線方向（面向山壁時右手邊為正）；fOff：從擋土牆往山壁方向
+          const right = new THREE.Vector3(-outerN.z, 0, outerN.x);
+          const p = sMid.pos.clone().addScaledVector(outerN, WALL_OFF + fOff).addScaledVector(right, rOff);
+          if (skipMargin !== null && outsidePlateau(p.x, p.z, skipMargin)) return null;   // 樹超出平台就不種
+          p.y = groundAtPlateau(p.x, p.z) + extraY;
+          grp.position.copy(p);
+          grp.lookAt(p.clone().addScaledVector(outerN, -10));
+          landmarkGroup.add(grp);
+          return grp;
+        };
+
+        // 左：三層樓舊館（白牆深藍陽台橫帶）＋頂樓小屋與水塔
+        const oldWing = makeBuilding('navy', 15, 10, 3, 3.2, 3601);
+        const roofHut = new THREE.Mesh(new THREE.BoxGeometry(4.5, 2.6, 3.5), new THREE.MeshStandardMaterial({ color: 0x2f4a7a, roughness: 0.6 }));
+        roofHut.position.set(-3, 3 * 3.2 + 1.3, -1.5); oldWing.add(roofHut);
+        const hutRoof = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.25, 4.2), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5 }));
+        hutRoof.position.set(-3, 3 * 3.2 + 2.7, -1.5); oldWing.add(hutRoof);
+        placeOnPlateau(oldWing, -13, 15);
+
+        // 右：四層樓主樓（灰白色、整排帶狀窗與陽台），屋頂有樓梯間與不鏽鋼水塔
+        const mainWing = makeBuilding('grey', 24, 12, 4, 3.3, 3602);
+        const stairBox = new THREE.Mesh(new THREE.BoxGeometry(4, 3, 4), new THREE.MeshStandardMaterial({ color: 0xbfc0ba, roughness: 0.85 }));
+        stairBox.position.set(5, 4 * 3.3 + 1.5, -2); mainWing.add(stairBox);
+        const tankMat = new THREE.MeshStandardMaterial({ color: 0xd9dde2, metalness: 0.6, roughness: 0.35 });
+        [-1.2, 1.2].forEach(tx => {
+          const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.75, 0.75, 1.6, 12), tankMat);
+          tank.position.set(5 + tx, 4 * 3.3 + 3.0 + 0.8, -2); mainWing.add(tank);
         });
-        canopyGroup.position.copy(canopyPos);
-        canopyGroup.lookAt(apexLook);
-        landmarkGroup.add(canopyGroup);
+        placeOnPlateau(mainWing, 13, 23);
 
-        // D4. 平行貼齊出彎長直道的「雲海大飯店」完整園區（停車廣場＋斜坡聯絡道＋左側藍柱主樓＋右側淺藍長條客房棟）
-        const hotelComplex = new THREE.Group();
-        const blueColMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.48 });
-        const skyRoofMat = new THREE.MeshStandardMaterial({ color: 0x7dd3fc, roughness: 0.42 });
-        const wallWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.62 });
-        const glassBandMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.65, roughness: 0.2 });
-        const eaveMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.52 });
+        // 更右邊山坡上的淺藍色小平房
+        const cottage = makeBuilding('cottage', 9, 6, 1, 3.4, 3603);
+        const cotRoof = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.3, 6.8), new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.6 }));
+        cotRoof.position.y = 3.4 + 0.6; cottage.add(cotRoof);
+        placeOnPlateau(cottage, 34, 16);
 
-        // 前方停車廣場平台與斜坡聯絡道（平行貼在主樓前方與長直道之間）
-        const parkingDeck = new THREE.Mesh(
-          new THREE.BoxGeometry(44.0, 0.6, 11.5),
-          new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.88 })
-        );
-        parkingDeck.position.set(4.0, -0.2, 8.2);
-        hotelComplex.add(parkingDeck);
-
-        // 停車格白線
-        for (let pSlot = -14; pSlot <= 4; pSlot += 2.6) {
-          const line = new THREE.Mesh(
-            new THREE.BoxGeometry(0.14, 0.06, 4.2),
-            new THREE.MeshBasicMaterial({ color: 0xf8fafc })
-          );
-          line.position.set(pSlot, 0.12, 8.8);
-          hotelComplex.add(line);
-        }
-
-        // 左側主樓（兩層樓、寶藍柱列、白色弧形大屋頂＋淺藍采光屋頂）
-        const frontPavilion = new THREE.Group();
-        const bodyWall = new THREE.Mesh(new THREE.BoxGeometry(18.5, 7.6, 9.2), wallWhiteMat);
-        bodyWall.position.y = 3.8;
-        frontPavilion.add(bodyWall);
-
-        for (let cIdx = 0; cIdx < 7; cIdx++) {
-          const cx = -8.4 + cIdx * 2.8;
-          const col = new THREE.Mesh(new THREE.BoxGeometry(0.62, 7.6, 0.65), blueColMat);
-          col.position.set(cx, 3.8, 4.65);
-          frontPavilion.add(col);
-        }
-
-        [2.2, 5.6].forEach(wy => {
-          const winBand = new THREE.Mesh(new THREE.BoxGeometry(17.4, 1.9, 0.22), glassBandMat);
-          winBand.position.set(0, wy, 4.58);
-          frontPavilion.add(winBand);
+        // 建築之間與前方平台的綠樹（照片中牆頂平台長滿樹叢）
+        const plTreeMat = [0x3b5a25, 0x47692b, 0x2f4a1f].map(c => new THREE.MeshStandardMaterial({ color: c, roughness: 0.95 }));
+        const trunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3626, roughness: 0.95 });
+        [[1.5, 5, 5.5], [-1, 3, 4.2], [-18, 4, 4.8], [21, 5, 5.2], [24, 2.5, 3.8], [4, 2.2, 3.4], [-14, 2, 3.6], [36, 4, 5]].forEach(([rx, fx, sz], ti) => {
+          const tg = new THREE.Group();
+          const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, sz * 0.9, 6), trunkMat); tr.position.y = sz * 0.45; tg.add(tr);
+          for (let c = 0; c < 4; c++) {
+            const cr = new THREE.Mesh(new THREE.DodecahedronGeometry(sz * (0.38 + rwr() * 0.15), 1), plTreeMat[(ti + c) % 3]);
+            cr.position.set((rwr() - 0.5) * sz * 0.7, sz * (0.95 + rwr() * 0.35), (rwr() - 0.5) * sz * 0.6);
+            cr.scale.y = 0.8; tg.add(cr);
+          }
+          placeOnPlateau(tg, rx, fx, -0.1, sz * 0.6);
         });
-
-        [4.0, 7.7].forEach(ey => {
-          const eave = new THREE.Mesh(new THREE.BoxGeometry(19.6, 0.45, 10.2), eaveMat);
-          eave.position.set(0, ey, 0.2);
-          frontPavilion.add(eave);
-        });
-
-        // 白色＋淺藍雙層屋頂（對應空拍圖左側白藍相間大屋頂）
-        const whiteRoofCap = new THREE.Mesh(new THREE.BoxGeometry(18.8, 0.75, 9.6), wallWhiteMat);
-        whiteRoofCap.position.set(0, 8.25, 0.2);
-        frontPavilion.add(whiteRoofCap);
-        const blueSkylight = new THREE.Mesh(new THREE.BoxGeometry(14.5, 0.5, 4.2), skyRoofMat);
-        blueSkylight.position.set(1.5, 8.75, -1.8);
-        frontPavilion.add(blueSkylight);
-
-        frontPavilion.position.set(-10.5, 0, 0);
-        hotelComplex.add(frontPavilion);
-
-        // 右側長條三層樓客房主棟（沿出彎長直道向右延伸，淺藍屋頂與陽台立面）
-        const longWing = new THREE.Group();
-        const wingBody = new THREE.Mesh(new THREE.BoxGeometry(26.0, 9.2, 8.2), wallWhiteMat);
-        wingBody.position.y = 4.6;
-        longWing.add(wingBody);
-
-        for (let floor = 0; floor < 3; floor++) {
-          const fy = 1.9 + floor * 2.7;
-          const darkRecess = new THREE.Mesh(new THREE.BoxGeometry(24.6, 1.5, 0.25), glassBandMat);
-          darkRecess.position.set(0, fy + 0.35, 4.05);
-          longWing.add(darkRecess);
-
-          const balconyRail = new THREE.Mesh(new THREE.BoxGeometry(25.4, 0.82, 0.35), wallWhiteMat);
-          balconyRail.position.set(0, fy - 0.52, 4.25);
-          longWing.add(balconyRail);
-        }
-        for (let bCol = 0; bCol <= 8; bCol++) {
-          const bx = -12.0 + bCol * 3.0;
-          const p = new THREE.Mesh(new THREE.BoxGeometry(0.45, 9.0, 0.5), blueColMat);
-          p.position.set(bx, 4.5, 4.18);
-          longWing.add(p);
-        }
-        const wingBlueRoof = new THREE.Mesh(new THREE.BoxGeometry(26.6, 0.65, 8.8), skyRoofMat);
-        wingBlueRoof.position.y = 9.45;
-        longWing.add(wingBlueRoof);
-
-        longWing.position.set(12.2, 0, 2.2);
-        longWing.rotation.y = 0.06;
-        hotelComplex.add(longWing);
-
-        // 精準將雲海大飯店主樓（寶藍柱列＋雙層屋簷）放在看板與白帆布棚架正上方的岩壁高台，並正對第 36 彎出彎視野
-        hotelComplex.position.set(yunhaiFrontPos.x, yunhaiRidgeMidY + 0.1, yunhaiFrontPos.z);
-        const hotelAimTarget = s36.pos.clone().addScaledVector(exitTangent, 10.0);
-        hotelAimTarget.y = hotelComplex.position.y;
-        hotelComplex.lookAt(hotelAimTarget);
-        landmarkGroup.add(hotelComplex);
       }
 
-      // D6. 第 30 彎與第 32 彎之間的高壓桁架電塔（從第 36 彎外側護欄往下俯瞰可見塔頂橫擔與輸電線）
-      const bm30 = bendMarkers[29];
-      const bm32 = bendMarkers[31];
-      if (bm30 && bm32) {
-        const s30 = roadSamples[bm30.sampleIndex];
-        const s32 = roadSamples[bm32.sampleIndex];
-        const towerPos = new THREE.Vector3().lerpVectors(s30.pos, s32.pos, 0.5);
-
-        // 微調位置確保距離第 30～32 彎上下兩層路面皆保持安全淨空，不侵入任何車道
-        const dir30to32 = new THREE.Vector3().subVectors(s32.pos, s30.pos).normalize();
-        const perp30to32 = new THREE.Vector3(-dir30to32.z, 0, dir30to32.x).normalize();
-        const candidateOffsets = [
-          { f: 0, p: 0 },
-          { f: 4, p: 11 },
-          { f: -4, p: -11 },
-          { f: 8, p: 14 },
-          { f: -8, p: -14 }
-        ];
-        for (const off of candidateOffsets) {
-          const cx = towerPos.x + dir30to32.x * off.f + perp30to32.x * off.p;
-          const cz = towerPos.z + dir30to32.z * off.f + perp30to32.z * off.p;
-          if (isSafeOffRoad(cx, cz, 9.5)) {
-            towerPos.x = cx;
-            towerPos.z = cz;
-            break;
+      // D6. 高壓輸電線：第 30～32 彎之間的電塔（從第 36 彎外側護欄望去）→ 拉線到第 29 彎外側的電塔；第 29 彎旁的紅白通訊塔
+      {
+        const V = (x, y, z) => new THREE.Vector3(x, y, z);
+        // 細長四角柱合併成一個網格的工具（鐵塔幾百根角鋼，一根根 Mesh 太耗效能）
+        const makeBeamBuffer = () => {
+          const pos = [];
+          const _d = new THREE.Vector3(), _u = new THREE.Vector3(), _v = new THREE.Vector3();
+          const beam = (a, b, t) => {
+            _d.subVectors(b, a); if (_d.lengthSq() < 1e-6) return; _d.normalize();
+            _u.set(0, 1, 0); if (Math.abs(_d.y) > 0.9) _u.set(1, 0, 0);
+            _u.cross(_d).normalize(); _v.crossVectors(_d, _u).normalize();
+            const h = t / 2;
+            const off = [[h, h], [-h, h], [-h, -h], [h, -h]].map(([p, q]) => _u.clone().multiplyScalar(p).addScaledVector(_v, q));
+            for (let k = 0; k < 4; k++) {
+              const o0 = off[k], o1 = off[(k + 1) % 4];
+              const a0 = a.clone().add(o0), a1 = a.clone().add(o1), b0 = b.clone().add(o0), b1 = b.clone().add(o1);
+              pos.push(a0.x, a0.y, a0.z, b0.x, b0.y, b0.z, a1.x, a1.y, a1.z,
+                       a1.x, a1.y, a1.z, b0.x, b0.y, b0.z, b1.x, b1.y, b1.z);
+            }
+          };
+          const toMesh = mat => {
+            const g = new THREE.BufferGeometry();
+            g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+            g.computeVertexNormals();
+            return new THREE.Mesh(g, mat);
+          };
+          return { beam, toMesh };
+        };
+        const groundYAt = (x, z) => {
+          const m = terrainMeshHeightAt ? terrainMeshHeightAt(x, z) : Infinity;
+          return Math.min(getTerrainHeightAt(x, z), isFinite(m) ? m : Infinity);
+        };
+        // 第 k 個取樣點附近，彎外側（+1/-1，以 roadSamples.right 為準）
+        const outerSideAt = k => {
+          const pT = roadSamples[Math.max(0, k - 6)].flatTangent, nT = roadSamples[Math.min(NUM_SAMPLES, k + 6)].flatTangent;
+          return (pT.x * nT.z - pT.z * nT.x) > 0 ? -1 : 1;
+        };
+        // 從起點沿方向往外找第一個離所有路面都夠遠的位置
+        const findClearSpot = (origin, dir, startD, clearance, step = 2, maxD = 90) => {
+          for (let d = startD; d <= maxD; d += step) {
+            const x = origin.x + dir.x * d, z = origin.z + dir.z * d;
+            if (isSafeOffRoad(x, z, clearance)) return V(x, 0, z);
           }
-        }
-        towerPos.y = getTerrainHeightAt(towerPos.x, towerPos.z);
+          return null;
+        };
 
-        const pylonGroup = new THREE.Group();
-        const steelMat = new THREE.MeshStandardMaterial({
-          color: 0x64748b,
-          metalness: 0.72,
-          roughness: 0.38
-        });
-        const insulatorMat = new THREE.MeshStandardMaterial({
-          color: 0xe2e8f0,
-          roughness: 0.3
-        });
+        const steelMat = new THREE.MeshStandardMaterial({ color: 0xa7adb3, metalness: 0.45, roughness: 0.55 });   // 鍍鋅鋼：陰天下偏亮的銀灰
+        const insMat = new THREE.MeshStandardMaterial({ color: 0xc9ced2, roughness: 0.35 });
 
-        // 塔高約 52 公尺（自約 850m 處拔起至 902m，從海拔 897m 的第 36 彎護欄望去剛好露出上半部橫擔）
-        const towerHeight = 52.0;
-        const baseHalf = 3.2;
-        const topHalf = 0.95;
-
-        // 四根主鋼柱與多層交叉斜撐
-        const corners = [
-          [-1, -1], [1, -1], [1, 1], [-1, 1]
-        ];
-        corners.forEach(([sx, sz]) => {
-          const bot = new THREE.Vector3(sx * baseHalf, -1.5, sz * baseHalf);
-          const top = new THREE.Vector3(sx * topHalf, towerHeight, sz * topHalf);
-          const legVec = new THREE.Vector3().subVectors(top, bot);
-          const legMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(0.11, 0.22, legVec.length(), 6),
-            steelMat
-          );
-          legMesh.position.copy(bot).addScaledVector(legVec, 0.5);
-          legMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), legVec.clone().normalize());
-          pylonGroup.add(legMesh);
-        });
-
-        const levels = 11;
-        for (let lv = 0; lv < levels; lv++) {
-          const t0 = lv / levels;
-          const t1 = (lv + 1) / levels;
-          const y0 = t0 * towerHeight;
-          const y1 = t1 * towerHeight;
-          const w0 = THREE.MathUtils.lerp(baseHalf, topHalf, t0);
-          const w1 = THREE.MathUtils.lerp(baseHalf, topHalf, t1);
-
-          for (let sideIdx = 0; sideIdx < 4; sideIdx++) {
-            const [ax, az] = corners[sideIdx];
-            const [bx, bz] = corners[(sideIdx + 1) % 4];
-            const p00 = new THREE.Vector3(ax * w0, y0, az * w0);
-            const p10 = new THREE.Vector3(bx * w0, y0, bz * w0);
-            const p01 = new THREE.Vector3(ax * w1, y1, az * w1);
-            const p11 = new THREE.Vector3(bx * w1, y1, bz * w1);
-
-            // 水平橫桿與 X 型斜撐
-            [
-              [p00, p10],
-              [p00, p11],
-              [p10, p01]
-            ].forEach(([a, b]) => {
-              const v = new THREE.Vector3().subVectors(b, a);
-              const bar = new THREE.Mesh(
-                new THREE.CylinderGeometry(0.055, 0.055, v.length(), 5),
-                steelMat
-              );
-              bar.position.copy(a).addScaledVector(v, 0.5);
-              bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), v.clone().normalize());
-              pylonGroup.add(bar);
+        // 345kV 雙回線懸垂鐵塔：塔腳外張、腰以上近乎垂直，三層桁架橫擔＋礙子串，塔頂兩支「貓耳」掛架空地線
+        // 回傳 group 與各掛線點（本地座標），掛線點依 [層, 左右] 排序，兩座塔可一一對接
+        const buildPylon = H => {
+          const sc = H / 75;
+          const { beam, toMesh } = makeBeamBuffer();
+          const yWaist = 0.6 * H, baseHalf = 5.8 * sc, waistHalf = 1.55 * sc, topHalf = 1.15 * sc;
+          const halfAt = y => y <= yWaist
+            ? THREE.MathUtils.lerp(baseHalf, waistHalf, Math.pow(y / yWaist, 0.75))
+            : THREE.MathUtils.lerp(waistHalf, topHalf, (y - yWaist) / (0.93 * H - yWaist));
+          const armYs = [0.73 * H, 0.83 * H, 0.93 * H];
+          const armSpan = [9.4 * sc, 10.8 * sc, 8.8 * sc];
+          const levels = [];
+          for (let i = 0; i <= 8; i++) levels.push(yWaist * i / 8);
+          [0.66, 0.73, 0.78, 0.83, 0.88, 0.93].forEach(f => levels.push(f * H));
+          const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+          const legT = 0.42 * sc, braceT = 0.15 * sc, horT = 0.17 * sc;
+          for (let i = 0; i < levels.length - 1; i++) {
+            const y0 = levels[i], y1 = levels[i + 1], w0 = halfAt(y0), w1 = halfAt(y1);
+            corners.forEach(([cx, cz]) => beam(V(cx * w0, y0 - (i === 0 ? 1.5 : 0), cz * w0), V(cx * w1, y1, cz * w1), legT));
+            for (let f = 0; f < 4; f++) {
+              const [ax, az] = corners[f], [bx, bz] = corners[(f + 1) % 4];
+              const p00 = V(ax * w0, y0, az * w0), p10 = V(bx * w0, y0, bz * w0);
+              const p01 = V(ax * w1, y1, az * w1), p11 = V(bx * w1, y1, bz * w1);
+              beam(p00, p10, horT);
+              beam(p00, p11, braceT); beam(p10, p01, braceT);
+              if (y1 - y0 > 5 * sc) beam(p00.clone().lerp(p01, 0.5), p10.clone().lerp(p11, 0.5), braceT * 0.8);
+            }
+            if (i % 2 === 0) { beam(V(-w0, y0, -w0), V(w0, y0, w0), braceT * 0.8); beam(V(w0, y0, -w0), V(-w0, y0, w0), braceT * 0.8); }
+          }
+          const tipPts = [];
+          armYs.forEach((ay, li) => {
+            const w = halfAt(ay), span = armSpan[li], depth = 1.9 * sc;
+            [-1, 1].forEach(sx => {
+              const tip = V(sx * span, ay, 0);
+              const rTopF = V(sx * w, ay, w), rTopB = V(sx * w, ay, -w);
+              const rBotF = V(sx * w, ay - depth, w), rBotB = V(sx * w, ay - depth, -w);
+              [rTopF, rTopB, rBotF, rBotB].forEach(r => beam(r, tip, horT));
+              for (let b = 0; b < 4; b++) {
+                const t0 = b / 4, t1 = (b + 1) / 4;
+                const L = (p, t) => p.clone().lerp(tip, t);
+                beam(L(rTopF, t0), L(rBotF, t1), braceT * 0.8); beam(L(rTopB, t0), L(rBotB, t1), braceT * 0.8);
+                beam(L(rBotF, t1), L(rTopF, t1), braceT * 0.7); beam(L(rBotB, t1), L(rTopB, t1), braceT * 0.7);
+                beam(L(rBotF, t0), L(rBotB, t1), braceT * 0.7);
+                beam(L(rTopF, t0), L(rTopB, t1), braceT * 0.7);
+              }
+              tipPts.push(tip);
             });
+          });
+          const yTop = armYs[2], wTop = halfAt(yTop), earX = wTop + 2.4 * sc;
+          const ears = [];
+          [-1, 1].forEach(sx => {
+            const ear = V(sx * earX, H, 0);
+            beam(V(sx * wTop, yTop, wTop), ear, horT); beam(V(sx * wTop, yTop, -wTop), ear, horT);
+            beam(V(-sx * wTop, yTop, wTop), ear, braceT); beam(V(-sx * wTop, yTop, -wTop), ear, braceT);
+            ears.push(ear);
+          });
+          beam(ears[0], ears[1], braceT);
+          const group = new THREE.Group();
+          group.add(toMesh(steelMat));
+          // 懸垂礙子串（一片片瓷碟）
+          const discGeo = new THREE.CylinderGeometry(0.2 * sc, 0.2 * sc, 0.07 * sc, 10);
+          const rodGeo = new THREE.CylinderGeometry(0.035 * sc, 0.035 * sc, 3.4 * sc, 4);
+          const discs = new THREE.InstancedMesh(discGeo, insMat, tipPts.length * 14);
+          const dm = new THREE.Matrix4();
+          const tips = [];
+          let di = 0;
+          tipPts.forEach(tp => {
+            const rod = new THREE.Mesh(rodGeo, steelMat); rod.position.set(tp.x, tp.y - 1.7 * sc, tp.z); group.add(rod);
+            for (let k = 0; k < 14; k++) { dm.makeTranslation(tp.x, tp.y - 0.4 * sc - k * 0.21 * sc, tp.z); discs.setMatrixAt(di++, dm); }
+            tips.push(V(tp.x, tp.y - 3.4 * sc, tp.z));
+          });
+          group.add(discs);
+          ears.forEach(e => tips.push(e.clone()));
+          return { group, tips };
+        };
+        // 放置：橫擔垂直於 lineAxis（兩側線路的平均方向）
+        const placePylon = (pyl, pos, lineAxis) => {
+          pyl.group.position.copy(pos);
+          pyl.group.lookAt(pos.x + lineAxis.x, pos.y, pos.z + lineAxis.z);
+          pyl.group.updateMatrixWorld(true);
+          landmarkGroup.add(pyl.group);
+          pyl.world = pyl.tips.map(t => t.clone().applyMatrix4(pyl.group.matrixWorld));
+          pyl.pos = pos;
+        };
+        const wireMat = new THREE.LineBasicMaterial({ color: 0x3a3f44, transparent: true, opacity: 0.8 });
+        const addCatenary = (a, b) => {
+          const len = Math.hypot(b.x - a.x, b.z - a.z);
+          const pts = [];
+          for (let k = 0; k <= 40; k++) {
+            const t = k / 40;
+            const p = a.clone().lerp(b, t);
+            p.y -= 4 * (len * 0.03) * t * (1 - t);    // 弧垂約跨距的 3%
+            pts.push(p);
+          }
+          landmarkGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), wireMat));
+        };
+        // 往下一座（畫面外、被霧遮住的）電塔：終點高度 = 該處地面 + 掛線點離自己塔腳的高度
+        const addSpanToGround = (startW, dir, len, basePos) => {
+          const endW = startW.clone().addScaledVector(dir, len);
+          endW.y = groundYAt(endW.x, endW.z) + (startW.y - basePos.y);
+          addCatenary(startW, endW);
+        };
+
+        // --- A 塔：第 30～32 彎之間 ---
+        const bm30 = bendMarkers[29], bm32 = bendMarkers[31], bm29 = bendMarkers[28];
+        let pylA = null, posA = null;
+        if (bm30 && bm32) {
+          const s30 = roadSamples[bm30.sampleIndex], s32 = roadSamples[bm32.sampleIndex];
+          posA = new THREE.Vector3().lerpVectors(s30.pos, s32.pos, 0.5);
+          const dir30to32 = new THREE.Vector3().subVectors(s32.pos, s30.pos).normalize();
+          const perp30to32 = new THREE.Vector3(-dir30to32.z, 0, dir30to32.x).normalize();
+          for (const off of [{ f: 0, p: 0 }, { f: 4, p: 11 }, { f: -4, p: -11 }, { f: 8, p: 14 }, { f: -8, p: -14 }]) {
+            const cx = posA.x + dir30to32.x * off.f + perp30to32.x * off.p;
+            const cz = posA.z + dir30to32.z * off.f + perp30to32.z * off.p;
+            if (isSafeOffRoad(cx, cz, 9.5)) { posA.x = cx; posA.z = cz; break; }
+          }
+          posA.y = groundYAt(posA.x, posA.z);
+          // 從第 36 彎外側護欄望去：實景塔頂明顯高出視線 → 塔高依視線高度決定
+          const HA = THREE.MathUtils.clamp(roadSamples[idx36Ref].pos.y + 1.5 + 16 - posA.y, 52, 90);
+          pylA = buildPylon(HA);
+        }
+
+        // --- B 塔：第 29 彎彎頂外側、護欄後方（實景開進第 29 彎時正前方就是這座塔） ---
+        let pylB = null, posB = null, dir29Out = null;
+        // 依衛星圖（北朝上；世界座標 x 往東、z 往南，單位公尺）：以第 29 彎髮夾彎最南端的彎頂為基準量測位置
+        let tip29 = null;
+        if (bm29) {
+          let ti = bm29.sampleIndex;
+          for (let i = bm29.sampleIndex - 20; i <= bm29.sampleIndex + 20; i++) if (roadSamples[i] && roadSamples[i].pos.z > roadSamples[ti].pos.z) ti = i;
+          tip29 = roadSamples[ti].pos;
+        }
+        // 位置不夠空時，從衛星圖位置往附近繞圈找最近的空地
+        const nearestClear = (x, z, clearance) => {
+          if (isSafeOffRoad(x, z, clearance)) return V(x, 0, z);
+          for (let r = 3; r <= 30; r += 3)
+            for (let a = 0; a < 12; a++) {
+              const qx = x + Math.cos(a * Math.PI / 6) * r, qz = z + Math.sin(a * Math.PI / 6) * r;
+              if (isSafeOffRoad(qx, qz, clearance)) return V(qx, 0, qz);
+            }
+          return null;
+        };
+        if (bm29) {
+          const s29 = roadSamples[bm29.sampleIndex];
+          const os = outerSideAt(bm29.sampleIndex);
+          dir29Out = s29.right.clone().multiplyScalar(os); dir29Out.y = 0; dir29Out.normalize();
+          const spot = nearestClear(tip29.x - 46, tip29.z + 36, 11);   // 衛星圖：彎頂西南方、山坡下方
+          if (spot) {
+            posB = spot; posB.y = groundYAt(posB.x, posB.z);
+            pylB = buildPylon(62);
           }
         }
 
-        // 避雷針塔尖與三層高壓橫擔臂（對應照片中三層外伸橫擔）
-        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.14, 3.6, 6), steelMat);
-        spire.position.y = towerHeight + 1.8;
-        pylonGroup.add(spire);
-
-        const wireTips = [];
-        [
-          { y: towerHeight - 2.0, span: 7.4 },
-          { y: towerHeight - 7.5, span: 9.2 },
-          { y: towerHeight - 13.0, span: 8.0 }
-        ].forEach(arm => {
-          const crossArm = new THREE.Mesh(
-            new THREE.BoxGeometry(arm.span * 2, 0.36, 0.55),
-            steelMat
-          );
-          crossArm.position.y = arm.y;
-          pylonGroup.add(crossArm);
-
-          [-arm.span, arm.span].forEach(wx => {
-            const insulator = new THREE.Mesh(
-              new THREE.CylinderGeometry(0.11, 0.14, 1.35, 6),
-              insulatorMat
-            );
-            insulator.position.set(wx, arm.y - 0.75, 0);
-            pylonGroup.add(insulator);
-            wireTips.push(new THREE.Vector3(wx, arm.y - 1.4, 0));
+        if (pylA && pylB) {
+          const dAB = new THREE.Vector3(posB.x - posA.x, 0, posB.z - posA.z).normalize();
+          // A 塔另一側往山谷下降；B 塔另一側沿原方向繼續往外延伸
+          const s36p = roadSamples[idx36Ref].pos;
+          const viewDir = new THREE.Vector3(posA.x - s36p.x, 0, posA.z - s36p.z).normalize();
+          const viewRight = new THREE.Vector3(-viewDir.z, 0, viewDir.x);
+          // A 塔另一側（實景）往北延伸到遠處山坡；世界座標 z 往南，所以北方是 -z
+          const valleyA = V(0, 0, -1);
+          const axisA = dAB.clone().sub(valleyA).normalize();     // 轉角塔：橫擔垂直於兩側線路的平均方向
+          placePylon(pylA, posA, axisA);
+          const onwardB = dAB.clone().addScaledVector(dir29Out, 0.5).normalize();   // 過了 B 塔稍微轉向山谷
+          const axisB = dAB.clone().add(onwardB).normalize();
+          placePylon(pylB, posB, axisB);
+          // 依「左右」配對兩座塔的掛線點，避免交叉：以 A→B 的左側為準
+          const perp = new THREE.Vector3(-dAB.z, 0, dAB.x);
+          const key = (pyl, i) => {
+            const w = pyl.world[i];
+            const s = Math.sign((w.x - pyl.pos.x) * perp.x + (w.z - pyl.pos.z) * perp.z);
+            return `${Math.floor(i / 2)}:${s}`;   // 層（0～2 導線、3 地線）＋左右
+          };
+          const mapB = {};
+          pylB.world.forEach((w, i) => { mapB[key(pylB, i)] = w; });
+          pylA.world.forEach((w, i) => {
+            const wb = mapB[key(pylA, i)];
+            if (wb) addCatenary(w, wb);
+            addSpanToGround(w, valleyA, 450, posA);       // A 塔另一側往北接到遠處山坡
           });
-        });
+          pylB.world.forEach(w => addSpanToGround(w, onwardB, 380, posB));   // B 塔另一側往山下延伸
+        } else if (pylA) {
+          placePylon(pylA, posA, V(1, 0, 0));
+        }
 
-        pylonGroup.position.copy(towerPos);
-        // 橫擔朝向與第 36 彎俯瞰視角垂直，讓三層橫擔與高壓線完整展開
-        const s36Pos = roadSamples[bendMarkers[35].sampleIndex].pos;
-        pylonGroup.lookAt(s36Pos.x, towerPos.y, s36Pos.z);
-        pylonGroup.updateMatrixWorld(true);
-        landmarkGroup.add(pylonGroup);
+        // --- 第 29 彎旁的紅白通訊塔（方形桁架、紅白相間，頂端天線）＋白色機房與紅頂涼亭 ---
+        if (bm29) {
+          const k29 = bm29.sampleIndex, s29 = roadSamples[k29];          // 實景（從第 29 彎出彎段往回看）：高壓電塔在髮夾彎鼻端護欄後方，通訊塔在「進彎段」外側凸出去的小平台上
+          // 衛星圖：彎頂往西約 112 m、進彎前那段東西向直路的南側（路邊凸出去的小平台）
+          const spot = nearestClear(tip29.x - 112, tip29.z - 7, 10);
+          if (spot) {
+            const gy = groundYAt(spot.x, spot.z);
+            const ct = new THREE.Group();
+            const redB = makeBeamBuffer(), whiteB = makeBeamBuffer();
+            const CH = 34, bands = 7;
+            const halfAt = y => THREE.MathUtils.lerp(1.9, 0.55, y / CH);
+            const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+            const lv = [];
+            for (let i = 0; i <= 14; i++) lv.push(CH * i / 14);
+            for (let i = 0; i < lv.length - 1; i++) {
+              const y0 = lv[i], y1 = lv[i + 1], w0 = halfAt(y0), w1 = halfAt(y1);
+              const band = Math.floor((y0 + 0.01) / (CH / bands));
+              const B = band % 2 === 0 ? redB : whiteB;      // 由下往上紅白相間（最下段為紅）
+              corners.forEach(([cx, cz]) => B.beam(V(cx * w0, y0 - (i === 0 ? 1 : 0), cz * w0), V(cx * w1, y1, cz * w1), 0.2));
+              for (let f = 0; f < 4; f++) {
+                const [ax, az] = corners[f], [bx, bz] = corners[(f + 1) % 4];
+                B.beam(V(ax * w0, y0, az * w0), V(bx * w0, y0, bz * w0), 0.1);
+                B.beam(V(ax * w0, y0, az * w0), V(bx * w1, y1, bz * w1), 0.08);
+                B.beam(V(bx * w0, y0, bz * w0), V(ax * w1, y1, az * w1), 0.08);
+              }
+            }
+            const redMat = new THREE.MeshStandardMaterial({ color: 0xd0342c, roughness: 0.6 });
+            const whiteMat = new THREE.MeshStandardMaterial({ color: 0xf1f1ee, roughness: 0.6 });
+            ct.add(redB.toMesh(redMat), whiteB.toMesh(whiteMat));
+            // 兩層工作平台（帶欄杆的方框）與掛在塔身上的天線板
+            const platMat = new THREE.MeshStandardMaterial({ color: 0xb8bcc0, roughness: 0.6 });
+            [CH * 0.62, CH * 0.86].forEach((py, pi) => {
+              const pw = halfAt(py) * 2 + 1.6;
+              const plat = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.12, pw), platMat); plat.position.y = py; ct.add(plat);
+              const rail = new THREE.Mesh(new THREE.BoxGeometry(pw, 0.9, pw), new THREE.MeshStandardMaterial({ color: 0xd8dadc, wireframe: true }));
+              rail.position.y = py + 0.45; ct.add(rail);
+              for (let a = 0; a < 4; a++) {
+                const ant = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2 - pi * 0.4, 0.15), whiteMat);
+                const ang = a * Math.PI / 2 + Math.PI / 4;
+                ant.position.set(Math.cos(ang) * (pw / 2 + 0.1), py + 1.6, Math.sin(ang) * (pw / 2 + 0.1));
+                ant.rotation.y = -ang; ct.add(ant);
+              }
+            });
+            // 塔頂紅白天線桿
+            for (let i = 0; i < 4; i++) {
+              const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 2.2, 6), i % 2 ? whiteMat : redMat);
+              seg.position.y = CH + 1.1 + i * 2.2; ct.add(seg);
+            }
+            const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 6), new THREE.MeshStandardMaterial({ color: 0xff3b30, emissive: 0x991111 }));
+            beacon.position.y = CH + 9; ct.add(beacon);
+            ct.position.set(spot.x, gy, spot.z);
+            landmarkGroup.add(ct);
+            // 塔腳旁的白色兩層機房（正面一塊磚紅色牆面），面向道路
+            const toRoad = new THREE.Vector3(s29.pos.x - spot.x, 0, s29.pos.z - spot.z).normalize();
+            const side = new THREE.Vector3(-toRoad.z, 0, toRoad.x);
+            const hut = new THREE.Group();
+            const hutMat = new THREE.MeshStandardMaterial({ color: 0xf3f4f1, roughness: 0.8 });
+            const body = new THREE.Mesh(new THREE.BoxGeometry(10, 6.4, 7), hutMat); body.position.y = 3.2; hut.add(body);
+            const parapet = new THREE.Mesh(new THREE.BoxGeometry(10.3, 0.5, 7.3), hutMat); parapet.position.y = 6.6; hut.add(parapet);
+            const panel = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.2, 0.12), new THREE.MeshStandardMaterial({ color: 0x9a5a3c, roughness: 0.8 }));
+            panel.position.set(-2.6, 4.3, 3.56); hut.add(panel);
+            const winMat = new THREE.MeshStandardMaterial({ color: 0x3b4652, roughness: 0.3 });
+            [-0.2, 2.6].forEach(wx => { const w = new THREE.Mesh(new THREE.BoxGeometry(1.4, 1.2, 0.1), winMat); w.position.set(wx, 4.6, 3.55); hut.add(w); });
+            const door = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2.2, 0.1), new THREE.MeshStandardMaterial({ color: 0x8b8f94 }));
+            door.position.set(3.2, 1.1, 3.55); hut.add(door);
+            // 機房放在塔腳旁邊，挑離路最遠又不擋到塔身的一側
+            let hp = null;
+            // 衛星圖：白色機房在塔的東側約 9 m
+            for (const [ex, sz] of [[9, 0], [8, 4], [8, -4], [0, 8], [-8, 0]]) {
+              const q = V(spot.x + ex, 0, spot.z + sz);
+              if (isSafeOffRoad(q.x, q.z, 9)) { hp = q; break; }
+            }
+            if (!hp) hp = spot.clone().addScaledVector(toRoad, -8);
+            hut.position.set(hp.x, groundYAt(hp.x, hp.z) - 0.3, hp.z);
+            hut.lookAt(hp.x + toRoad.x, hut.position.y, hp.z + toRoad.z);
+            landmarkGroup.add(hut);
 
-        // 向西側山谷延伸的高壓輸電線
-        const wireMat = new THREE.LineBasicMaterial({ color: 0x334155, transparent: true, opacity: 0.65 });
-        wireTips.forEach(localTip => {
-          const startW = localTip.clone().applyMatrix4(pylonGroup.matrixWorld);
-          const midW = startW.clone().add(new THREE.Vector3(-85, -16, 45));
-          const endW = startW.clone().add(new THREE.Vector3(-175, -24, 95));
-          const wireCurve = new THREE.CatmullRomCurve3([startW, midW, endW]);
-          const wireGeo = new THREE.BufferGeometry().setFromPoints(wireCurve.getPoints(20));
-          landmarkGroup.add(new THREE.Line(wireGeo, wireMat));
-        });
+            // 稍遠處山坡上的紅頂小涼亭
+            const pav = new THREE.Group();
+            const postMat = new THREE.MeshStandardMaterial({ color: 0xe8e4da, roughness: 0.8 });
+            [[-1, -1], [1, -1], [1, 1], [-1, 1]].forEach(([px, pz]) => {
+              const post = new THREE.Mesh(new THREE.BoxGeometry(0.3, 2.8, 0.3), postMat); post.position.set(px * 1.8, 1.4, pz * 1.8); pav.add(post);
+            });
+            const roof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 1.5, 4), new THREE.MeshStandardMaterial({ color: 0xb8322a, roughness: 0.7 }));
+            roof.position.y = 3.5; roof.rotation.y = Math.PI / 4; pav.add(roof);
+            const pp = V(spot.x - 4, 0, spot.z + 13);   // 衛星圖：紅屋頂在塔的西南方
+            if (isSafeOffRoad(pp.x, pp.z, 7)) {
+              pav.position.set(pp.x, groundYAt(pp.x, pp.z) - 0.1, pp.z);
+              landmarkGroup.add(pav);
+            }
+          }
+        }
       }
 
       // E. 終點「太平雲梯」實景高空懸索吊橋（自左側高聳山頭橫跨山谷至右側對岸山嶺）
       const bridgeGroup = new THREE.Group();
       const leftAnchor = taipingLeftAnchor;
-      const rightAnchor = taipingRightAnchor;
+      const bridgeGroundY = (x, z) => {
+        const m = terrainMeshHeightAt ? terrainMeshHeightAt(x, z) : Infinity;
+        return Math.min(getTerrainHeightAt(x, z), isFinite(m) ? m : Infinity);
+      };
+      // 實景（從第 29 彎往上看）：雲梯右端直接貼在對岸山壁上。沿橋的方向往外找，
+      // 越過山谷後地形爬升到橋面高度的位置就是右端（真實地形下原本的錨點懸在半空約 67 m）
+      const rightAnchor = (() => {
+        const dir = new THREE.Vector3(taipingRightAnchor.x - leftAnchor.x, 0, taipingRightAnchor.z - leftAnchor.z);
+        const baseLen = dir.length(); dir.normalize();
+        for (let d = baseLen; d <= 420; d += 2) {
+          const x = leftAnchor.x + dir.x * d, z = leftAnchor.z + dir.z * d;
+          const gy = bridgeGroundY(x, z);
+          if (gy >= leftAnchor.y - 7) return new THREE.Vector3(x, gy + 0.6, z);
+        }
+        return taipingRightAnchor.clone();
+      })();
 
       const bridgeSpanVec = new THREE.Vector3().subVectors(rightAnchor, leftAnchor);
       const bridgeSpanLen = bridgeSpanVec.length();
@@ -3359,6 +4632,16 @@ function createConvexMirrorMesh() {
       const lightningRod = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 3.2, 6), cableSteelMat);
       lightningRod.position.set(0, 10.8, 0);
       leftTowerGroup.add(lightningRod);
+      // 橋塔底下補一座混凝土基座一路接到地面（真實地形比錨點低，塔腳原本懸空）
+      let leftGroundMin = Infinity;   // 陡坡上取基座範圍內最低的地面，免得下坡側露出縫
+      for (const [ox, oz] of [[0, 0], [4, 0], [-4, 0], [0, 4], [0, -4], [3, 3], [-3, 3], [3, -3], [-3, -3]])
+        leftGroundMin = Math.min(leftGroundMin, bridgeGroundY(leftAnchor.x + ox, leftAnchor.z + oz));
+      const leftGap = leftAnchor.y - 1.4 - leftGroundMin;
+      if (leftGap > 0.2) {
+        const plinth = new THREE.Mesh(new THREE.BoxGeometry(6.4, leftGap + 1.5, 2.6), towerConcreteMat);
+        plinth.position.set(0, -1.4 - (leftGap + 1.5) / 2 + 0.6, 0);
+        leftTowerGroup.add(plinth);
+      }
       bridgeGroup.add(leftTowerGroup);
 
       // 右側對岸山嶺錨碇台（直接坐落於已隆起的對岸 3D 山頭上）
@@ -3472,44 +4755,75 @@ function createConvexMirrorMesh() {
       landmarkGroup.add(finishArch);
 
       // 起點與終點阻擋用紐澤西護欄（防止倒車或衝出地圖邊界）
+      // 標準紐澤西斷面：底寬 61 cm、頂寬 15 cm、高 81 cm（7.6 cm 垂直趾部 → 55° 斜面 → 84° 陡面）
+      // 實體碰撞在 js/driving.js（ROAD_END_GATE_CLEARANCE），兩者以同一個取樣點為準
+      const jerseyShape = new THREE.Shape();
+      [[-0.305, 0], [0.305, 0], [0.305, 0.076], [0.127, 0.33], [0.076, 0.81], [-0.076, 0.81], [-0.127, 0.33], [-0.305, 0.076]]
+        .forEach(([x, y], k) => k === 0 ? jerseyShape.moveTo(x, y) : jerseyShape.lineTo(x, y));
+      jerseyShape.closePath();
+      const JERSEY_UNIT_LEN = 2.0, JERSEY_GAP = 0.05;
+      const jerseyUnitGeo = new THREE.ExtrudeGeometry(jerseyShape, {
+        depth: JERSEY_UNIT_LEN - JERSEY_GAP - 0.03, bevelEnabled: true, bevelThickness: 0.015, bevelSize: 0.012, bevelSegments: 2
+      });
+      jerseyUnitGeo.rotateY(Math.PI / 2);   // 擠出方向改為橫跨道路（本地 +X），斷面厚度沿道路方向（本地 Z）
+      const jerseyWhiteMat = new THREE.MeshStandardMaterial({ color: 0xebe8e1, roughness: 0.85 });
+      const jerseyRedMat = new THREE.MeshStandardMaterial({ color: 0xc81e1e, roughness: 0.7 });
+      const jerseyReflMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.7, 1.3, 0.15) });
+      const jerseyReflGeo = new THREE.BoxGeometry(0.16, 0.08, 0.012);
+
+      // 道路終點警示牌（紅白斜紋）
+      const endSignTex = (() => {
+        const c = document.createElement('canvas'); c.width = 512; c.height = 128;
+        const g = c.getContext('2d');
+        g.fillStyle = '#ffffff'; g.fillRect(0, 0, 512, 128);
+        g.fillStyle = '#d61f1f';
+        for (let x = -128; x < 640; x += 64) { g.beginPath(); g.moveTo(x, 128); g.lineTo(x + 32, 128); g.lineTo(x + 160, 0); g.lineTo(x + 128, 0); g.closePath(); g.fill(); }
+        g.strokeStyle = '#111'; g.lineWidth = 8; g.strokeRect(4, 4, 504, 120);
+        const t = new THREE.CanvasTexture(c); t.anisotropy = 4; return t;
+      })();
+      const endSignMat = new THREE.MeshStandardMaterial({ map: endSignTex, roughness: 0.55 });
+      const signPostMat = new THREE.MeshStandardMaterial({ color: 0x9aa1a8, metalness: 0.5, roughness: 0.45 });
+
+      // faceOpposite=false：護欄面向路線前進方向（起點，擋倒車）；true：面向反方向（終點，擋前進）
       function buildRoadEndJerseyBarrier(sample, faceOpposite = false) {
         const barrierGroup = new THREE.Group();
-        const totalWidth = (ROAD_HALF_WIDTH + 0.45) * 2;
-        const unitCount = 6;
-        const unitLen = totalWidth / unitCount;
-
-        // 紐澤西護欄梯形斷面（上窄下寬）
-        const jerseyShape = new THREE.Shape();
-        jerseyShape.moveTo(-0.34, 0);
-        jerseyShape.lineTo(0.34, 0);
-        jerseyShape.lineTo(0.24, 0.24);
-        jerseyShape.lineTo(0.14, 0.92);
-        jerseyShape.lineTo(-0.14, 0.92);
-        jerseyShape.lineTo(-0.24, 0.24);
-        jerseyShape.closePath();
-
-        const unitGeo = new THREE.ExtrudeGeometry(jerseyShape, {
-          depth: unitLen - 0.08,
-          bevelEnabled: false
-        });
-        unitGeo.rotateY(Math.PI / 2);
-
-        const whiteConcreteMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.78 });
-        const redHazardMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.65 });
-        const reflectorMat = new THREE.MeshBasicMaterial({ color: 0xfacc15 });
+        // 橫跨整個路面再往兩側多伸出一段，蓋過路肩、邊溝與護欄端部
+        const totalWidth = (ROAD_HALF_WIDTH + 1.4) * 2;
+        const unitCount = Math.ceil(totalWidth / JERSEY_UNIT_LEN);
+        const span = unitCount * JERSEY_UNIT_LEN;
 
         for (let u = 0; u < unitCount; u++) {
-          const offsetX = -totalWidth * 0.5 + u * unitLen + 0.04;
-          const block = new THREE.Mesh(unitGeo, u % 2 === 0 ? whiteConcreteMat : redHazardMat);
-          block.position.set(offsetX, 0, 0);
+          const x0 = -span / 2 + u * JERSEY_UNIT_LEN + JERSEY_GAP / 2;
+          const block = new THREE.Mesh(jerseyUnitGeo, u % 2 === 0 ? jerseyWhiteMat : jerseyRedMat);
+          block.position.set(x0, -0.02, 0);
           block.castShadow = true;
           block.receiveShadow = true;
           barrierGroup.add(block);
 
-          const reflector = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.14, 0.34), reflectorMat);
-          reflector.position.set(offsetX + unitLen * 0.5, 0.74, 0);
-          barrierGroup.add(reflector);
+          // 兩面各一片黃色反光片（貼在 84° 陡面上）
+          const cx = x0 + (JERSEY_UNIT_LEN - JERSEY_GAP) / 2;
+          [-1, 1].forEach(face => {
+            const r = new THREE.Mesh(jerseyReflGeo, jerseyReflMat);
+            r.position.set(cx, 0.62, face * 0.105);
+            r.rotation.x = face * -0.105;
+            barrierGroup.add(r);
+          });
         }
+
+        // 護欄後方的終點警示牌（面向來車）
+        const signW = 2.4, signH = 0.6, signY = 1.35;
+        const board = new THREE.Mesh(new THREE.PlaneGeometry(signW, signH), endSignMat);
+        board.position.set(0, signY, -0.55);
+        barrierGroup.add(board);
+        const back = new THREE.Mesh(new THREE.PlaneGeometry(signW, signH), signPostMat);
+        back.rotation.y = Math.PI; back.position.set(0, signY, -0.56);
+        barrierGroup.add(back);
+        [-1, 1].forEach(side => {
+          const post = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, signY + signH / 2, 10), signPostMat);
+          post.position.set(side * (signW / 2 - 0.25), (signY + signH / 2) / 2 - 0.05, -0.6);
+          post.castShadow = true;
+          barrierGroup.add(post);
+        });
 
         barrierGroup.position.copy(sample.pos);
         const lookDir = sample.flatTangent.clone().multiplyScalar(faceOpposite ? -1 : 1);
@@ -3523,7 +4837,6 @@ function createConvexMirrorMesh() {
     }
 
     buildSpecialLandmarks();
-
     // =========================================================================
     // 7. 汽車 3D 模型與甩尾白煙特效（js/car.js）
     // =========================================================================
@@ -3774,7 +5087,6 @@ function createConvexMirrorMesh() {
       onImpact: shake => { cameraShake = shake; }
     });
     const { carState, keys } = driving;
-
     function showToast(msg) {
       const banner = document.getElementById('toast-banner');
       const textEl = document.getElementById('toast-text');
@@ -3809,6 +5121,7 @@ function createConvexMirrorMesh() {
       // 立即同步攝影機位置避免瞬間拉扯
       const backDir = new THREE.Vector3(-Math.sin(carState.heading), 0, -Math.cos(carState.heading));
       camera.position.copy(carState.pos).addScaledVector(backDir, 6.8).add(new THREE.Vector3(0, 2.7, 0));
+      camBase.copy(camera.position); camBaseInit = true;
     }
 
     function recoverCarOnRoad() {
@@ -3878,6 +5191,7 @@ function createConvexMirrorMesh() {
       scene.fog.color.setHex(fl.color);
       scene.background.setHex(fl.color);
       skyU.uHorizon.value.setHex(fl.color);
+      if (valleyCloudGroup) valleyCloudGroup.visible = currentFogIdx > 0;
       skyU.uCover.value = skyFogPreset[currentFogIdx].cover;
       skyU.uHaze.value = skyFogPreset[currentFogIdx].haze;
       showToast(`🌫️ 山嵐濃度：${fl.label}`);
@@ -3982,47 +5296,61 @@ function createConvexMirrorMesh() {
       document.getElementById('hud-dist').textContent = `${curKm} / ${totKm} km`;
     }
 
+    // 攝影機跟隨：以畫面上的車（driving.renderPose，物理狀態之間的內插）為準，
+    // 平滑用 1 - exp(-k·dt)（與幀率無關），幀時間忽長忽短時不會一頓一頓
+    const camBase = new THREE.Vector3();          // 不含震動的攝影機位置
+    let camBaseInit = false;
+    const smoothK = (k, dt) => 1 - Math.exp(-k * dt);
+    // 陰影貼圖每格約 0.63 m；太陽光視錐若連續跟著車移動，所有陰影邊緣會每幀閃動。
+    // 改成在光源座標系中以「一格」為單位對齊移動
+    const SHADOW_TEXEL = (shadowBound * 2) / dirLight.shadow.mapSize.width;
+    const SUN_OFFSET = new THREE.Vector3(320, 620, 240);
+    const sunF = SUN_OFFSET.clone().negate().normalize();
+    const sunR = new THREE.Vector3().crossVectors(sunF, new THREE.Vector3(0, 1, 0)).normalize();
+    const sunU = new THREE.Vector3().crossVectors(sunR, sunF).normalize();
+    const snappedTarget = new THREE.Vector3();
+
     function updateCameraAndEffects(dt) {
-      const forwardDir = new THREE.Vector3(Math.sin(carState.heading), 0, Math.cos(carState.heading));
+      const carPos = driving.renderPose.pos;
+      const heading = driving.renderPose.heading;
+      const forwardDir = new THREE.Vector3(Math.sin(heading), 0, Math.cos(heading));
       const speedKmh = carState.speed * 3.6;
+      if (!camBaseInit) { camBase.copy(camera.position); camBaseInit = true; }
 
       // 動態視野（Dynamic FOV）增強速度感
       const targetFov = 62 + THREE.MathUtils.clamp(speedKmh / 145, 0, 1) * 14;
-      camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, Math.min(1, dt * 6));
+      camera.fov += (targetFov - camera.fov) * smoothK(6, dt);
       camera.updateProjectionMatrix();
 
+      let lookAtPt;
       if (cameraMode === 0) {
-        const camTarget = carState.pos.clone()
-          .addScaledVector(forwardDir, -6.6)
-          .add(new THREE.Vector3(0, 2.55, 0));
-        camera.position.lerp(camTarget, Math.min(1, dt * 9.5));
-        const lookAtPt = carState.pos.clone().addScaledVector(forwardDir, 10.0).add(new THREE.Vector3(0, 1.35, 0));
-        camera.lookAt(lookAtPt);
+        const camTarget = carPos.clone().addScaledVector(forwardDir, -6.6).add(new THREE.Vector3(0, 2.55, 0));
+        camBase.lerp(camTarget, smoothK(9.5, dt));
+        lookAtPt = carPos.clone().addScaledVector(forwardDir, 10.0).add(new THREE.Vector3(0, 1.35, 0));
       } else if (cameraMode === 1) {
-        const hoodPos = carState.pos.clone()
-          .addScaledVector(forwardDir, 0.85)
-          .add(new THREE.Vector3(0, 1.35, 0));
-        camera.position.copy(hoodPos);
-        const lookAtPt = carState.pos.clone().addScaledVector(forwardDir, 22.0).add(new THREE.Vector3(0, 1.2, 0));
-        camera.lookAt(lookAtPt);
+        camBase.copy(carPos).addScaledVector(forwardDir, 0.85).add(new THREE.Vector3(0, 1.35, 0));
+        lookAtPt = carPos.clone().addScaledVector(forwardDir, 22.0).add(new THREE.Vector3(0, 1.2, 0));
       } else {
-        const farTarget = carState.pos.clone()
-          .addScaledVector(forwardDir, -14.5)
-          .add(new THREE.Vector3(0, 8.2, 0));
-        camera.position.lerp(farTarget, Math.min(1, dt * 7.5));
-        const lookAtPt = carState.pos.clone().addScaledVector(forwardDir, 8.0);
-        camera.lookAt(lookAtPt);
+        const farTarget = carPos.clone().addScaledVector(forwardDir, -14.5).add(new THREE.Vector3(0, 8.2, 0));
+        camBase.lerp(farTarget, smoothK(7.5, dt));
+        lookAtPt = carPos.clone().addScaledVector(forwardDir, 8.0);
       }
 
+      // 撞擊震動只疊加在這一幀，不會被下一幀的平滑「記住」而一直晃
+      camera.position.copy(camBase);
       if (cameraShake > 0.001) {
         camera.position.x += (Math.random() - 0.5) * cameraShake;
         camera.position.y += (Math.random() - 0.5) * cameraShake;
         cameraShake *= Math.exp(-12 * dt);
       }
+      camera.lookAt(lookAtPt);
 
-      // 太陽光陰影視錐跟隨車輛移動
-      dirLight.position.set(carState.pos.x + 320, carState.pos.y + 620, carState.pos.z + 240);
-      dirLight.target.position.copy(carState.pos);
+      // 太陽光陰影視錐跟隨車輛移動（對齊陰影貼圖格線）
+      const lr = Math.round(carPos.dot(sunR) / SHADOW_TEXEL) * SHADOW_TEXEL;
+      const lu = Math.round(carPos.dot(sunU) / SHADOW_TEXEL) * SHADOW_TEXEL;
+      snappedTarget.copy(sunR).multiplyScalar(lr).addScaledVector(sunU, lu).addScaledVector(sunF, carPos.dot(sunF));
+      dirLight.position.copy(snappedTarget).add(SUN_OFFSET);
+      dirLight.target.position.copy(snappedTarget);
       dirLight.target.updateMatrixWorld();
 
       // 更新白煙粒子

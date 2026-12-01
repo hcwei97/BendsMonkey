@@ -6,7 +6,8 @@
 //                                   carGroup, wheelMeshes, brakeLightMat, spawnDriftSmoke, onImpact });
 //   driving.bindKeyboard();               // WASD／方向鍵／空白鍵
 //   driving.bindTouchHold('touch-gas', 'forward');
-//   const frame = driving.update(dt);     // 每幀呼叫一次，回傳 HUD 需要的資訊
+//   const frame = driving.update(dt);     // 每幀呼叫一次（內部以固定 120 Hz 計算物理），回傳 HUD 需要的資訊
+//   driving.renderPose                    // 畫面上車子的內插位置／車頭角度（攝影機請跟這個）
 //
 // 不負責：HUD、計時與完賽、地標提示、攝影機（由主程式依 carState 與 update() 回傳值處理）
 // =========================================================================
@@ -39,6 +40,10 @@
 
     const keys = { forward: false, backward: false, left: false, right: false, handbrake: false };
 
+    // 起終點紐澤西護欄碰撞用尺寸（車長 4.4 m、寬 1.8 m；護欄底寬 0.61 m）
+    const CAR_HALF_LENGTH = 2.23, CAR_HALF_WIDTH = 0.92, JERSEY_HALF_BASE = 0.305;
+    const ROAD_END_CHECK_SAMPLES = 8;   // 離路端幾個取樣點內就檢查（約 25 m，涵蓋車身長度與高速一幀的位移）
+
     // 把車放到某個道路取樣點上、車頭朝路線前進方向、速度歸零
     function placeAtSample(sampleIdx) {
       const idx = THREE.MathUtils.clamp(Math.round(sampleIdx), 0, NUM_SAMPLES - 1);
@@ -51,6 +56,8 @@
       carState.nearestSampleIdx = idx;
       carState.lateralOffset = 0;
       carState.roll = 0;
+      carState.pitch = 0;
+      snapRenderPose();
       return idx;
     }
 
@@ -63,6 +70,7 @@
       carState.steerAngle = 0;
       carState.heading = Math.atan2(s.flatTangent.x, s.flatTangent.z);
       carState.lateralOffset = 0;
+      snapRenderPose();
     }
 
     // ---- 操控輸入 ----
@@ -125,8 +133,18 @@
       }
 
       carState.nearestSampleIdx = bestIdx;
-      const s0 = roadSamples[bestIdx];
-      const s1 = roadSamples[Math.min(NUM_SAMPLES, bestIdx + 1)];
+
+      // 選對所在路段：車子在最近點「之前」（介於 bestIdx-1 與 bestIdx）時要用前一段。
+      // 以前固定用 [bestIdx, bestIdx+1] 再把 t 夾到 0，車子在半段距離內高度不變、過了才突然跟坡度走，
+      // 造成每個取樣間距（約 3.3 m）一次的高度／橫向小階梯 → 行駛中抖動
+      let i0 = Math.min(bestIdx, NUM_SAMPLES - 1);
+      if (i0 > 0) {
+        const a = roadSamples[i0].pos, b = roadSamples[i0 + 1].pos;
+        const along = (carState.pos.x - a.x) * (b.x - a.x) + (carState.pos.z - a.z) * (b.z - a.z);
+        if (along < 0) i0 -= 1;
+      }
+      const s0 = roadSamples[i0];
+      const s1 = roadSamples[i0 + 1];
       const seg = new THREE.Vector3().subVectors(s1.pos, s0.pos);
       const segLenSq = seg.x * seg.x + seg.z * seg.z || 1;
       const t = THREE.MathUtils.clamp(
@@ -137,17 +155,18 @@
       const projPos = new THREE.Vector3().lerpVectors(s0.pos, s1.pos, t);
       const smoothTangent = new THREE.Vector3().lerpVectors(s0.flatTangent, s1.flatTangent, t).normalize();
       const smoothRight = new THREE.Vector3(-smoothTangent.z, 0, smoothTangent.x).normalize();
+      const slopePct = THREE.MathUtils.lerp(s0.slopePct, s1.slopePct, t);   // 坡度也連續內插，車身俯仰不會一格一格跳
 
       const dx = carState.pos.x - projPos.x;
       const dz = carState.pos.z - projPos.z;
       carState.lateralOffset = dx * smoothRight.x + dz * smoothRight.z;
 
-      return { projPos, smoothTangent, smoothRight, sample: s0 };
+      return { projPos, smoothTangent, smoothRight, slopePct, sample: roadSamples[bestIdx] };
     }
 
-    // ---- 每幀車輛物理 ----
+    // ---- 單一固定步長的車輛物理 ----
     // 回傳 { sample, forwardSpeed, lateralSpeed, isDrifting, slipSpeed }
-    function update(dt) {
+    function step(dt) {
       const forwardDir = new THREE.Vector3(Math.sin(carState.heading), 0, Math.cos(carState.heading));
       const rightDir = new THREE.Vector3(Math.cos(carState.heading), 0, -Math.sin(carState.heading));
 
@@ -233,7 +252,7 @@
       carState.pos.z += carState.vel.z * dt;
 
       // 貼齊路面並處理護欄順向滑行碰撞
-      const { projPos, smoothTangent, smoothRight, sample } = projectCarOntoRoad();
+      const { projPos, smoothTangent, smoothRight, slopePct, sample } = projectCarOntoRoad();
       carState.pos.y = projPos.y;
 
       const maxLateral = ROAD_HALF_WIDTH - 0.92;
@@ -269,24 +288,32 @@
       }
 
       // 起點與終點紐澤西護欄實體阻擋（防止倒車或衝過終點掉出地圖）
-      if (carState.nearestSampleIdx <= 2) {
+      // 護欄放在 roadSamples[2] 與 roadSamples[NUM_SAMPLES-1]；擋住的是車身外緣而不是車身中心：
+      // 間距 = 護欄半厚 + 車身沿道路方向的半長（車身斜放時依車頭角度投影）
+      const gateClearance = tangent => {
+        const along = Math.abs(newForwardDir.dot(tangent)) * CAR_HALF_LENGTH + Math.abs(newRightDir.dot(tangent)) * CAR_HALF_WIDTH;
+        return JERSEY_HALF_BASE + along + 0.05;
+      };
+      if (carState.nearestSampleIdx <= ROAD_END_CHECK_SAMPLES) {
         const startGate = roadSamples[2];
         const relStart = new THREE.Vector3().subVectors(carState.pos, startGate.pos);
         const pastStart = relStart.dot(startGate.flatTangent);
-        if (pastStart < 0.85) {
-          carState.pos.addScaledVector(startGate.flatTangent, 0.85 - pastStart);
+        const clear = gateClearance(startGate.flatTangent);
+        if (pastStart < clear) {
+          carState.pos.addScaledVector(startGate.flatTangent, clear - pastStart);
           const vBack = carState.vel.dot(startGate.flatTangent);
           if (vBack < 0) {
             onImpact(Math.min(0.25, Math.abs(vBack) * 0.025));
             carState.vel.addScaledVector(startGate.flatTangent, -vBack);
           }
         }
-      } else if (carState.nearestSampleIdx >= NUM_SAMPLES - 2) {
+      } else if (carState.nearestSampleIdx >= NUM_SAMPLES - 1 - ROAD_END_CHECK_SAMPLES) {
         const endGate = roadSamples[NUM_SAMPLES - 1];
         const relEnd = new THREE.Vector3().subVectors(carState.pos, endGate.pos);
         const pastEnd = relEnd.dot(endGate.flatTangent);
-        if (pastEnd > -0.85) {
-          carState.pos.addScaledVector(endGate.flatTangent, -0.85 - pastEnd);
+        const clear = gateClearance(endGate.flatTangent);
+        if (pastEnd > -clear) {
+          carState.pos.addScaledVector(endGate.flatTangent, -clear - pastEnd);
           const vFwd = carState.vel.dot(endGate.flatTangent);
           if (vFwd > 0) {
             onImpact(Math.min(0.25, vFwd * 0.025));
@@ -298,30 +325,22 @@
       // 甩尾判定與後輪白煙特效
       const slipSpeed = Math.abs(nextLateralSpeed);
       const isDrifting = slipSpeed > 2.4 && carState.speed > 4.0;
-      if (isDrifting && Math.random() < 0.75) {
+      if (isDrifting && Math.random() < 0.75 * dt * 60) {   // 以每秒機率計（原本約 60 fps 每幀 75%）
         const rearL = carState.pos.clone().addScaledVector(newForwardDir, -1.35).addScaledVector(newRightDir, -0.85);
         const rearR = carState.pos.clone().addScaledVector(newForwardDir, -1.35).addScaledVector(newRightDir, 0.85);
         spawnDriftSmoke(rearL);
         spawnDriftSmoke(rearR);
       }
 
-      // 更新 3D 車身姿態與四輪動畫
-      carGroup.position.copy(carState.pos);
-      carGroup.rotation.order = 'YXZ';
-      carGroup.rotation.y = carState.heading;
-      const targetPitch = -Math.atan(sample.slopePct / 100) * upDownAlign
+      // 車身姿態（狀態部分）：俯仰跟著連續內插的坡度，側傾跟著側滑；以指數平滑（與幀率無關）
+      const pitchAlign = newForwardDir.dot(smoothTangent);
+      const targetPitch = -Math.atan(slopePct / 100) * pitchAlign
         + ((keys.backward && forwardSpeed > 1) ? 0.028 : 0) - (keys.forward ? 0.012 : 0);
       const targetRoll = THREE.MathUtils.clamp(-nextLateralSpeed * 0.016 - carState.steerAngle * 0.04, -0.11, 0.11);
-      carState.pitch = THREE.MathUtils.lerp(carState.pitch, targetPitch, Math.min(1, dt * 10));
-      carState.roll = THREE.MathUtils.lerp(carState.roll, targetRoll, Math.min(1, dt * 10));
-      carGroup.rotation.x = carState.pitch;
-      carGroup.rotation.z = carState.roll;
-
+      const k = 1 - Math.exp(-10 * dt);
+      carState.pitch += (targetPitch - carState.pitch) * k;
+      carState.roll += (targetRoll - carState.roll) * k;
       carState.wheelSpin += (nextForwardSpeed / 0.35) * dt;
-      wheelMeshes.forEach(w => {
-        w.pivot.rotation.y = w.front ? carState.steerAngle : 0;
-        w.mesh.rotation.x = carState.wheelSpin;
-      });
 
       if (brakeLightMat) {
         if (keys.backward || keys.handbrake) brakeLightMat.color.setRGB(4.0, 0.35, 0.3); else brakeLightMat.color.setHex(0x7f1d1d);
@@ -330,7 +349,58 @@
       return { sample, forwardSpeed: nextForwardSpeed, lateralSpeed: nextLateralSpeed, isDrifting, slipSpeed };
     }
 
-    return { carState, keys, placeAtSample, recoverOnRoad, bindKeyboard, bindTouchHold, update };
+    // ---- 固定步長＋畫面內插 ----
+    // 物理固定以 120 Hz 計算（不受瀏覽器幀時間忽長忽短影響），畫面上的車身位置／角度
+    // 在最近兩個物理狀態之間內插，消除幀率不穩造成的抖動
+    const FIXED_DT = 1 / 120;
+    let accumulator = 0;
+    let lastInfo = null;
+    const prevPose = { pos: new THREE.Vector3(), heading: 0, pitch: 0, roll: 0 };
+    const currPose = { pos: new THREE.Vector3(), heading: 0, pitch: 0, roll: 0 };
+    const renderPose = { pos: new THREE.Vector3(), heading: 0 };   // 攝影機請跟這個（畫面上的車）
+
+    const savePose = p => { p.pos.copy(carState.pos); p.heading = carState.heading; p.pitch = carState.pitch; p.roll = carState.roll; };
+    const lerpAngle = (a, b, t) => { let d = b - a; while (d > Math.PI) d -= Math.PI * 2; while (d < -Math.PI) d += Math.PI * 2; return a + d * t; };
+
+    function applyRenderPose(alpha) {
+      renderPose.pos.lerpVectors(prevPose.pos, currPose.pos, alpha);
+      renderPose.heading = lerpAngle(prevPose.heading, currPose.heading, alpha);
+      carGroup.position.copy(renderPose.pos);
+      carGroup.rotation.order = 'YXZ';
+      carGroup.rotation.y = renderPose.heading;
+      carGroup.rotation.x = THREE.MathUtils.lerp(prevPose.pitch, currPose.pitch, alpha);
+      carGroup.rotation.z = THREE.MathUtils.lerp(prevPose.roll, currPose.roll, alpha);
+      wheelMeshes.forEach(w => {
+        w.pivot.rotation.y = w.front ? carState.steerAngle : 0;
+        w.mesh.rotation.x = carState.wheelSpin;
+      });
+    }
+
+    // 傳送／回正後呼叫：清掉內插歷史，避免畫面從舊位置滑過去
+    function snapRenderPose() {
+      accumulator = 0;
+      savePose(prevPose); savePose(currPose);
+      applyRenderPose(1);
+    }
+
+    // 每幀呼叫一次（dt 為這一幀經過的秒數）；回傳最後一個物理步的資訊供 HUD 使用
+    function update(dt) {
+      accumulator += dt;
+      let steps = 0;
+      while (accumulator >= FIXED_DT && steps < 12) {
+        savePose(prevPose);
+        lastInfo = step(FIXED_DT);
+        savePose(currPose);
+        accumulator -= FIXED_DT;
+        steps++;
+      }
+      if (steps === 12) accumulator = 0;          // 卡頓過久時不追帳，避免一次跑太多步
+      if (!lastInfo) { lastInfo = step(0); savePose(prevPose); savePose(currPose); }
+      applyRenderPose(accumulator / FIXED_DT);
+      return lastInfo;
+    }
+
+    return { carState, keys, renderPose, placeAtSample, recoverOnRoad, bindKeyboard, bindTouchHold, update, snapRenderPose };
   }
 
   window.createDriving = createDriving;
